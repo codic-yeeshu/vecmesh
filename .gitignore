@@ -1,0 +1,31 @@
+# Binaries
+/vecmesh
+/bin/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test binaries & coverage
+*.test
+*.out
+coverage.html
+
+# Local runtime / DB artifacts
+*.db
+*.db-shm
+*.db-wal
+.vecmesh/
+
+# Secrets & environment
+.env
+.env.*
+*.pem
+*.key
+*.age
+credentials.json
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/
