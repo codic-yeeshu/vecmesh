@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/vecmesh/vecmesh/internal/config"
@@ -76,11 +77,11 @@ func cmdAdd(home string, args []string) error {
 	name := fs.String("name", "", "override repo name (defaults to directory basename)")
 	branch := fs.String("branch", "main", "target branch to track")
 	role := fs.String("role", "", "short description of the repo's role")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsFlexible(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("usage: vecmesh add [--workspace <ws>] [--name <name>] [--branch main] [--role <desc>] <repo-path>")
+		return errors.New("usage: vecmesh add <repo-path> [--workspace <ws>] [--name <name>] [--branch main] [--role <desc>]")
 	}
 
 	cwd, _ := os.Getwd()
@@ -116,7 +117,7 @@ func cmdSync(ctx context.Context, home string, args []string) error {
 	repoFilter := fs.String("repo", "", "sync only this repo")
 	noFetch := fs.Bool("no-fetch", false, "skip git fetch origin before indexing")
 	full := fs.Bool("full", false, "force a full re-index instead of incremental diff")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsFlexible(fs, args); err != nil {
 		return err
 	}
 
@@ -202,10 +203,39 @@ func printUsage() {
 
 Usage:
   vecmesh init <workspace>
-  vecmesh add [--workspace <ws>] [--name <name>] [--branch main] [--role <desc>] <repo-path>
+  vecmesh add <repo-path> [--workspace <ws>] [--name <name>] [--branch main] [--role <desc>]
   vecmesh sync [--workspace <ws>] [--repo <name>] [--no-fetch] [--full]
   vecmesh status [--workspace <ws>]
   vecmesh mcp [--workspace <ws>]
   vecmesh version
 `)
+}
+
+// parseFlagsFlexible lets users place flags before or after positional arguments (e.g. `vecmesh add ./repo --role "..."`).
+func parseFlagsFlexible(fs *flag.FlagSet, args []string) error {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flags = append(flags, a)
+			name := strings.TrimLeft(a, "-")
+			if !strings.Contains(name, "=") {
+				if f := fs.Lookup(name); f != nil {
+					if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !bf.IsBoolFlag() {
+						if i+1 < len(args) {
+							i++
+							flags = append(flags, args[i])
+						}
+					}
+				}
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return fs.Parse(append(flags, pos...))
 }
