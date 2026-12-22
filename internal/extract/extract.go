@@ -8,7 +8,7 @@ import (
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
 
-	"github.com/vecmesh/vecmesh/internal/store"
+	"github.com/codic-yeeshu/vecmesh/internal/store"
 )
 
 const (

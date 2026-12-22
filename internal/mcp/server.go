@@ -8,9 +8,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/vecmesh/vecmesh/internal/config"
-	"github.com/vecmesh/vecmesh/internal/git"
-	"github.com/vecmesh/vecmesh/internal/store"
+	"github.com/codic-yeeshu/vecmesh/internal/config"
+	"github.com/codic-yeeshu/vecmesh/internal/git"
+	"github.com/codic-yeeshu/vecmesh/internal/store"
 )
 
 const Version = "0.1.0"

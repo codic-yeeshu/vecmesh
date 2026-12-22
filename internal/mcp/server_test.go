@@ -10,8 +10,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/vecmesh/vecmesh/internal/config"
-	"github.com/vecmesh/vecmesh/internal/sync"
+	"github.com/codic-yeeshu/vecmesh/internal/config"
+	"github.com/codic-yeeshu/vecmesh/internal/sync"
 )
 
 func runGit(t *testing.T, dir string, args ...string) {

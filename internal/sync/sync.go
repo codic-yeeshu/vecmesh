@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/vecmesh/vecmesh/internal/config"
-	"github.com/vecmesh/vecmesh/internal/extract"
-	"github.com/vecmesh/vecmesh/internal/git"
-	"github.com/vecmesh/vecmesh/internal/store"
+	"github.com/codic-yeeshu/vecmesh/internal/config"
+	"github.com/codic-yeeshu/vecmesh/internal/extract"
+	"github.com/codic-yeeshu/vecmesh/internal/git"
+	"github.com/codic-yeeshu/vecmesh/internal/store"
 )
 
 const batchCommitSize = 100

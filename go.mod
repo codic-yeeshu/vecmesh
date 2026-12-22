@@ -1,4 +1,4 @@
-module github.com/vecmesh/vecmesh
+module github.com/codic-yeeshu/vecmesh
 
 go 1.27.5
 

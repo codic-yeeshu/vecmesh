@@ -35,7 +35,7 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
 ### 2026-12-22 — `milestone-1` — Core Local Engine, Tree-sitter Extractors & `stdio` MCP
 * **Milestone:** Milestone 1
 * **What changed:**
-  * Initialized Go module (`github.com/vecmesh/vecmesh`), `Makefile` (`-tags sqlite_fts5`), and installed Ponytail workspace skills/rules under `.agents/`.
+  * Initialized Go module (`github.com/codic-yeeshu/vecmesh`), `Makefile` (`-tags sqlite_fts5`), and installed Ponytail workspace skills/rules under `.agents/`.
   * Implemented machine/workspace config (`internal/config`), non-invasive git reader with `git cat-file --batch` streaming and secret/ignore exclusions (`internal/git`), and SQLite schema v1 with `FTS5` sync triggers, `sqlite-vec` `chunks_vec` helper, clean tombstoning, and recursive CTE `TraceImpact` (`internal/store`).
   * Implemented pluggable `SymbolExtractor` with Tree-sitter grammars for Go, TypeScript/TSX/JS/JSX, and Python (`internal/extract`), Track A full/incremental sync engine (`internal/sync`), `stdio` MCP server (`search_context`, `trace_impact`, `sync_status` + local drift footer in `internal/mcp`), and stdlib `flag` CLI (`cmd/vecmesh`).
 * **Key files:** `cmd/vecmesh/main.go`, `internal/config/config.go`, `internal/git/git.go`, `internal/git/ignore.go`, `internal/store/store.go`, `internal/store/query.go`, `internal/extract/{extract,go_extractor,ts_extractor,python_extractor}.go`, `internal/sync/sync.go`, `internal/mcp/server.go`, `Makefile`

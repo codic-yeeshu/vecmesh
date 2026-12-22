@@ -10,10 +10,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/vecmesh/vecmesh/internal/config"
-	mcpserver "github.com/vecmesh/vecmesh/internal/mcp"
-	"github.com/vecmesh/vecmesh/internal/store"
-	"github.com/vecmesh/vecmesh/internal/sync"
+	"github.com/codic-yeeshu/vecmesh/internal/config"
+	mcpserver "github.com/codic-yeeshu/vecmesh/internal/mcp"
+	"github.com/codic-yeeshu/vecmesh/internal/store"
+	"github.com/codic-yeeshu/vecmesh/internal/sync"
 )
 
 func main() {

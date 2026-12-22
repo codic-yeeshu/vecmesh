@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/vecmesh/vecmesh/internal/config"
-	"github.com/vecmesh/vecmesh/internal/store"
+	"github.com/codic-yeeshu/vecmesh/internal/config"
+	"github.com/codic-yeeshu/vecmesh/internal/store"
 )
 
 func runGit(t *testing.T, dir string, args ...string) {

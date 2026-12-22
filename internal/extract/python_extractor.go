@@ -8,7 +8,7 @@ import (
 	sitter "github.com/tree-sitter/go-tree-sitter"
 	tspy "github.com/tree-sitter/tree-sitter-python/bindings/go"
 
-	"github.com/vecmesh/vecmesh/internal/store"
+	"github.com/codic-yeeshu/vecmesh/internal/store"
 )
 
 type PythonExtractor struct{}
