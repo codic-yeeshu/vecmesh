@@ -1,0 +1,105 @@
+package git
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func runTestGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+	return string(out)
+}
+
+func TestNonInvasiveFetchStreamAndDrift(t *testing.T) {
+	ctx := context.Background()
+	bare := t.TempDir()
+	work := t.TempDir()
+
+	runTestGit(t, bare, "init", "--bare", "-b", "main")
+	runTestGit(t, work, "init", "-b", "main")
+	runTestGit(t, work, "remote", "add", "origin", bare)
+
+	writeFile := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(work, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeFile("main.go", "package main\nfunc main() {}\n")
+	writeFile(".env", "SECRET=123\n")
+	runTestGit(t, work, "add", ".")
+	runTestGit(t, work, "commit", "-m", "init")
+	runTestGit(t, work, "push", "-u", "origin", "main")
+
+	// Create a dirty feature branch in the working tree that must NEVER be touched.
+	runTestGit(t, work, "checkout", "-b", "feat/wip")
+	writeFile("main.go", "package main\nfunc main() { println(\"dirty\") }\n")
+	writeFile("untracked.txt", "do not touch")
+
+	target, err := ResolveTarget(ctx, work, "main", true)
+	if err != nil {
+		t.Fatalf("ResolveTarget: %v", err)
+	}
+	if target.Ref != "origin/main" {
+		t.Fatalf("got ref %q, want origin/main", target.Ref)
+	}
+
+	files, err := ListFiles(ctx, work, target.SHA)
+	if err != nil {
+		t.Fatalf("ListFiles: %v", err)
+	}
+	filter := NewIgnoreFilter(nil)
+	var kept []string
+	for _, f := range files {
+		if !filter.ShouldIgnore(f) {
+			kept = append(kept, f)
+		}
+	}
+	if len(kept) != 1 || kept[0] != "main.go" {
+		t.Fatalf("expected only main.go after secret filter, got %v", kept)
+	}
+
+	var gotContent string
+	err = StreamBlobs(ctx, work, target.SHA, kept, MaxFileBytes, func(p string, c []byte) error {
+		gotContent = string(c)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamBlobs: %v", err)
+	}
+	if gotContent != "package main\nfunc main() {}\n" {
+		t.Fatalf("expected origin/main blob, got %q", gotContent)
+	}
+
+	// Verify working tree was not disturbed and LocalDrift detects main.go.
+	diskBytes, err := os.ReadFile(filepath.Join(work, "main.go"))
+	if err != nil || string(diskBytes) != "package main\nfunc main() { println(\"dirty\") }\n" {
+		t.Fatalf("working tree modified unexpectedly: %q (%v)", string(diskBytes), err)
+	}
+	drift, err := LocalDrift(ctx, work, target.SHA)
+	if err != nil {
+		t.Fatalf("LocalDrift: %v", err)
+	}
+	if len(drift) != 1 || drift[0] != "main.go" {
+		t.Fatalf("expected drift [main.go], got %v", drift)
+	}
+}

@@ -9,13 +9,13 @@ Build iteratively in 4 focused milestones. Each milestone produces a working, te
 **Goal:** A usable single-repo CLI + MCP server that indexes `origin/main` non-invasively into SQLite and answers fast structural & keyword/vector queries with local drift hints.
 
 ### Deliverables
-* [ ] Go module scaffold (`cmd/vecmesh`, `internal/{config,git,store,extract,mcp}`).
-* [ ] Machine config (`~/.vecmesh/config.yaml`) + workspace config (`workspace.yaml`) + `vecmesh init` / `vecmesh add`.
-* [ ] Non-invasive git reader (`git fetch origin main` + blob reading via `git show` / diff against `last_ast_sha`).
-* [ ] SQLite schema v1 (`meta`, `files`, `symbols`, `edges`, `chunks`, `chunks_fts`, `chunks_vec`, `sync_jobs`) with tombstoning for deleted/renamed files.
-* [ ] Pluggable `SymbolExtractor` with Tree-sitter implementations for **TypeScript/JS**, **Go**, and **Python**.
-* [ ] `vecmesh sync` (Track A: AST + FTS5 + incremental diff jump).
-* [ ] `vecmesh mcp` over `stdio` implementing `search_context`, `trace_impact`, and `sync_status` + <20 ms local drift footer.
+* [x] Go module scaffold (`cmd/vecmesh`, `internal/{config,git,store,extract,sync,mcp}`).
+* [x] Machine config (`~/.vecmesh/config.yaml`) + workspace config (`workspace.yaml`) + `vecmesh init` / `vecmesh add`.
+* [x] Non-invasive git reader (`git fetch origin main` + streaming blob reading via `git cat-file --batch` / diff against `last_ast_sha`).
+* [x] SQLite schema v1 (`meta`, `files`, `symbols`, `edges`, `chunks`, `chunks_fts`, `chunks_vec`, `sync_jobs`) with tombstoning for deleted/renamed files.
+* [x] Pluggable `SymbolExtractor` with Tree-sitter implementations for **TypeScript/JS**, **Go**, and **Python**.
+* [x] `vecmesh sync` (Track A: AST + FTS5 + incremental diff jump).
+* [x] `vecmesh mcp` over `stdio` implementing `search_context`, `trace_impact`, and `sync_status` + <20 ms local drift footer.
 
 ### Definition of Done
 * Running `vecmesh sync` on a real 50k+ LOC repo completes AST + FTS5 indexing in seconds without modifying the working tree.
