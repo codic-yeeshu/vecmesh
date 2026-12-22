@@ -37,7 +37,7 @@ func (e *PythonExtractor) Extract(filePath string, content []byte) (ExtractResul
 		}
 		switch n.Kind() {
 		case "decorated_definition":
-			for i := uint(0); i < n.NamedChildCount(); i++ {
+			for i := range n.NamedChildCount() {
 				visit(n.NamedChild(i), className)
 			}
 
@@ -57,7 +57,7 @@ func (e *PythonExtractor) Extract(filePath string, content []byte) (ExtractResul
 				Exported:  !strings.HasPrefix(name, "_"),
 			})
 			if body := n.ChildByFieldName("body"); body != nil {
-				for i := uint(0); i < body.NamedChildCount(); i++ {
+				for i := range body.NamedChildCount() {
 					visit(body.NamedChild(i), name)
 				}
 			}
@@ -89,7 +89,7 @@ func (e *PythonExtractor) Extract(filePath string, content []byte) (ExtractResul
 	}
 
 	root := tree.RootNode()
-	for i := uint(0); i < root.NamedChildCount(); i++ {
+	for i := range root.NamedChildCount() {
 		visit(root.NamedChild(i), "")
 	}
 	return res, nil

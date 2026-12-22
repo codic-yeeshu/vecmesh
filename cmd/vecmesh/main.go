@@ -199,23 +199,83 @@ func cmdStatus(ctx context.Context, home string, args []string) error {
 }
 
 func printUsage() {
-	fmt.Print(`vecmesh — local-first codebase intelligence & MCP server
+	fmt.Print(`vecmesh — local-first codebase intelligence & stdio MCP server (0 MB idle RAM)
+
+VecMesh indexes your git repositories against origin/<branch> into compact per-repo
+SQLite databases (Tree-sitter AST symbols, call graph, and FTS5 code chunks) without
+ever modifying your active branch or uncommitted working-tree files.
+
+Core Concepts:
+  Workspace   A named group of one or more related repositories stored under
+              ~/.vecmesh/workspaces/<name>/ (override with VECMESH_HOME). Each repo
+              gets its own isolated SQLite file at data/<repo>.db.
+  Sync        Fetches origin/<branch> non-invasively and reads files directly from
+              git objects (git cat-file --batch). First run builds a full Day-0 AST +
+              FTS5 baseline; subsequent runs diff only added, modified, renamed, or
+              deleted files since last_ast_sha and tombstone stale rows cleanly.
+              Secrets (.env*, *.pem, *.key, id_rsa*, credentials.json, *.age) are
+              always excluded.
+  MCP Server  Runs on demand over stdio for AI coding agents (Antigravity, Claude Code,
+              Cursor, etc.) in read-only SQLite mode. Exposes search_context,
+              trace_impact, and sync_status with exact file:line citations and a fast
+              (<20 ms) local-drift footer showing uncommitted changes vs. indexed main.
 
 Usage:
-  vecmesh init <workspace>
-  vecmesh add <repo-path> [--workspace <ws>] [--name <name>] [--branch main] [--role <desc>]
-  vecmesh sync [--workspace <ws>] [--repo <name>] [--no-fetch] [--full]
-  vecmesh status [--workspace <ws>]
-  vecmesh mcp [--workspace <ws>]
-  vecmesh version
+  vecmesh <command> [arguments] [flags]
+
+Commands:
+  init <workspace>
+      Create a new workspace directory, workspace.yaml, and set it as default.
+
+  add <repo-path> [--workspace <ws>] [--name <name>] [--branch main] [--role <desc>]
+      Register a local git repository in the active workspace.
+        --workspace  Target workspace (defaults to CWD match or default_workspace)
+        --name       Repo alias inside the workspace (defaults to folder basename)
+        --branch     Branch to track on origin/locally (default: main)
+        --role       Short description of the repo's purpose (shown to agents)
+
+  sync [--workspace <ws>] [--repo <name>] [--no-fetch] [--full]
+      Build or incrementally update the AST + FTS5 index from origin/<branch>.
+        --workspace  Target workspace
+        --repo       Sync only a single named repo in the workspace
+        --no-fetch   Skip 'git fetch origin <branch>' (index current local ref)
+        --full       Force a full re-index instead of incremental git diff
+
+  status [--workspace <ws>]
+      Show workspace repos, indexed commit SHA, file/symbol/edge/chunk counts, and
+      cloud sync mode.
+
+  mcp [--workspace <ws>]
+      Start the stdio MCP server (stdout is reserved for JSON-RPC messages).
+
+  version
+      Print the vecmesh version.
+
+  help
+      Show this help message.
+
+Environment:
+  VECMESH_HOME   Override base data directory (default: ~/.vecmesh)
+
+Quick Start:
+  vecmesh init acme
+  vecmesh add ~/work/order-api --role "Go REST API for orders"
+  vecmesh sync
+  vecmesh status
+  vecmesh mcp
 `)
 }
 
 // parseFlagsFlexible lets users place flags before or after positional arguments (e.g. `vecmesh add ./repo --role "..."`).
 func parseFlagsFlexible(fs *flag.FlagSet, args []string) error {
 	var flags, pos []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
+	skipNext := false
+	for i, a := range args {
+		if skipNext {
+			flags = append(flags, a)
+			skipNext = false
+			continue
+		}
 		if a == "--" {
 			pos = append(pos, args[i+1:]...)
 			break
@@ -226,10 +286,7 @@ func parseFlagsFlexible(fs *flag.FlagSet, args []string) error {
 			if !strings.Contains(name, "=") {
 				if f := fs.Lookup(name); f != nil {
 					if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !bf.IsBoolFlag() {
-						if i+1 < len(args) {
-							i++
-							flags = append(flags, args[i])
-						}
+						skipNext = true
 					}
 				}
 			}

@@ -31,8 +31,7 @@ func (e *GoExtractor) Extract(filePath string, content []byte) (ExtractResult, e
 	pkgName := ""
 	var res ExtractResult
 
-	count := root.NamedChildCount()
-	for i := uint(0); i < count; i++ {
+	for i := range root.NamedChildCount() {
 		child := root.NamedChild(i)
 		switch child.Kind() {
 		case "package_clause":
@@ -86,7 +85,7 @@ func (e *GoExtractor) Extract(filePath string, content []byte) (ExtractResult, e
 			collectGoCalls(child.ChildByFieldName("body"), content, filePath, symIdx, &res.Edges)
 
 		case "type_declaration":
-			for j := uint(0); j < child.NamedChildCount(); j++ {
+			for j := range child.NamedChildCount() {
 				spec := child.NamedChild(j)
 				if spec.Kind() != "type_spec" {
 					continue
@@ -175,7 +174,7 @@ func extractGoReceiverType(recv *sitter.Node, src []byte) string {
 }
 
 func findFirstKind(n *sitter.Node, kind string) *sitter.Node {
-	for i := uint(0); i < n.NamedChildCount(); i++ {
+	for i := range n.NamedChildCount() {
 		c := n.NamedChild(i)
 		if c.Kind() == kind {
 			return c

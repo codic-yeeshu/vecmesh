@@ -232,8 +232,7 @@ func walkNode(n *sitter.Node, fn func(*sitter.Node) bool) {
 	if n == nil || !fn(n) {
 		return
 	}
-	count := n.NamedChildCount()
-	for i := uint(0); i < count; i++ {
+	for i := range n.NamedChildCount() {
 		walkNode(n.NamedChild(i), fn)
 	}
 }

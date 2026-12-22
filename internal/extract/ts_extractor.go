@@ -52,7 +52,7 @@ func (e *TSExtractor) Extract(filePath string, content []byte) (ExtractResult, e
 		}
 		switch n.Kind() {
 		case "export_statement":
-			for i := uint(0); i < n.NamedChildCount(); i++ {
+			for i := range n.NamedChildCount() {
 				visitStmt(n.NamedChild(i), true)
 			}
 
@@ -95,7 +95,7 @@ func (e *TSExtractor) Extract(filePath string, content []byte) (ExtractResult, e
 			})
 			body := n.ChildByFieldName("body")
 			if body != nil {
-				for i := uint(0); i < body.NamedChildCount(); i++ {
+				for i := range body.NamedChildCount() {
 					m := body.NamedChild(i)
 					if m.Kind() != "method_definition" {
 						continue
@@ -140,7 +140,7 @@ func (e *TSExtractor) Extract(filePath string, content []byte) (ExtractResult, e
 			})
 
 		case "lexical_declaration", "variable_declaration":
-			for i := uint(0); i < n.NamedChildCount(); i++ {
+			for i := range n.NamedChildCount() {
 				decl := n.NamedChild(i)
 				if decl.Kind() != "variable_declarator" {
 					continue
@@ -174,7 +174,7 @@ func (e *TSExtractor) Extract(filePath string, content []byte) (ExtractResult, e
 	}
 
 	root := tree.RootNode()
-	for i := uint(0); i < root.NamedChildCount(); i++ {
+	for i := range root.NamedChildCount() {
 		visitStmt(root.NamedChild(i), false)
 	}
 	return res, nil
