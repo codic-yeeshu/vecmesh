@@ -1,0 +1,391 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+var validSlugRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+// MachineConfig lives at ~/.vecmesh/config.yaml and is never synced to cloud.
+type MachineConfig struct {
+	DefaultWorkspace string   `yaml:"default_workspace,omitempty"`
+	AI               AIConfig `yaml:"ai"`
+}
+
+type AIConfig struct {
+	EmbeddingProvider  string `yaml:"embedding_provider"`
+	EmbeddingModel     string `yaml:"embedding_model"`
+	EmbeddingDims      int    `yaml:"embedding_dims"`
+	SummarizerProvider string `yaml:"summarizer_provider"`
+	SummarizerModel    string `yaml:"summarizer_model,omitempty"`
+	OllamaHost         string `yaml:"ollama_host,omitempty"`
+}
+
+// WorkspaceConfig lives at ~/.vecmesh/workspaces/<name>/workspace.yaml.
+type WorkspaceConfig struct {
+	Name   string       `yaml:"name"`
+	Repos  []RepoConfig `yaml:"repos"`
+	Sync   SyncConfig   `yaml:"sync"`
+	Policy PolicyConfig `yaml:"policy"`
+}
+
+type RepoConfig struct {
+	Name   string `yaml:"name"`
+	Path   string `yaml:"path"`
+	Branch string `yaml:"branch"`
+	Role   string `yaml:"role,omitempty"`
+}
+
+type SyncConfig struct {
+	Provider   string `yaml:"provider"` // none|s3|r2|gcs|minio
+	Bucket     string `yaml:"bucket,omitempty"`
+	Encryption string `yaml:"encryption,omitempty"` // age
+	AutoPush   bool   `yaml:"auto_push"`
+}
+
+type PolicyConfig struct {
+	RecentMerges      int `yaml:"recent_merges"`
+	DiffJumpThreshold int `yaml:"diff_jump_threshold"`
+	DailyTokenBudget  int `yaml:"daily_token_budget,omitempty"`
+}
+
+// HomeDir returns VECMESH_HOME if set, else ~/.vecmesh.
+func HomeDir() (string, error) {
+	if v := strings.TrimSpace(os.Getenv("VECMESH_HOME")); v != "" {
+		return filepath.Abs(v)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve user home dir: %w", err)
+	}
+	return filepath.Join(home, ".vecmesh"), nil
+}
+
+func DefaultMachineConfig() MachineConfig {
+	return MachineConfig{
+		AI: AIConfig{
+			EmbeddingProvider:  "gemini",
+			EmbeddingModel:     "gemini-embedding-2",
+			EmbeddingDims:      1536,
+			SummarizerProvider: "gemini",
+		},
+	}
+}
+
+func DefaultWorkspaceConfig(name string) WorkspaceConfig {
+	return WorkspaceConfig{
+		Name: name,
+		Sync: SyncConfig{
+			Provider:   "none",
+			Encryption: "age",
+			AutoPush:   false,
+		},
+		Policy: PolicyConfig{
+			RecentMerges:      20,
+			DiffJumpThreshold: 50,
+		},
+	}
+}
+
+func ValidateSlug(label, s string) error {
+	if !validSlugRe.MatchString(s) || strings.Contains(s, "..") {
+		return fmt.Errorf("invalid %s %q: must match %s and contain no '..'", label, s, validSlugRe.String())
+	}
+	return nil
+}
+
+func MachineConfigPath(home string) string {
+	return filepath.Join(home, "config.yaml")
+}
+
+func WorkspaceDir(home, workspace string) string {
+	return filepath.Join(home, "workspaces", workspace)
+}
+
+func WorkspaceConfigPath(home, workspace string) string {
+	return filepath.Join(WorkspaceDir(home, workspace), "workspace.yaml")
+}
+
+func RepoDBPath(home, workspace, repoName string) string {
+	return filepath.Join(WorkspaceDir(home, workspace), "data", repoName+".db")
+}
+
+func LoadMachineConfig(home string) (MachineConfig, error) {
+	cfg := DefaultMachineConfig()
+	data, err := os.ReadFile(MachineConfigPath(home))
+	if errors.Is(err, os.ErrNotExist) {
+		return cfg, nil
+	}
+	if err != nil {
+		return cfg, fmt.Errorf("read machine config: %w", err)
+	}
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return cfg, fmt.Errorf("parse machine config: %w", err)
+	}
+	if cfg.AI.EmbeddingModel == "" {
+		cfg.AI.EmbeddingModel = "gemini-embedding-2"
+	}
+	if cfg.AI.EmbeddingDims == 0 {
+		cfg.AI.EmbeddingDims = 1536
+	}
+	if cfg.AI.EmbeddingProvider == "" {
+		cfg.AI.EmbeddingProvider = "gemini"
+	}
+	return cfg, nil
+}
+
+func SaveMachineConfig(home string, cfg MachineConfig) error {
+	return writeYAMLAtomic(MachineConfigPath(home), cfg, 0o600)
+}
+
+func InitWorkspace(home, name string) (WorkspaceConfig, error) {
+	if err := ValidateSlug("workspace name", name); err != nil {
+		return WorkspaceConfig{}, err
+	}
+	wsPath := WorkspaceConfigPath(home, name)
+	if _, err := os.Stat(wsPath); err == nil {
+		return WorkspaceConfig{}, fmt.Errorf("workspace %q already exists", name)
+	}
+
+	wsDir := WorkspaceDir(home, name)
+	for _, sub := range []string{"data", "curated"} {
+		if err := os.MkdirAll(filepath.Join(wsDir, sub), 0o755); err != nil {
+			return WorkspaceConfig{}, fmt.Errorf("create workspace dir: %w", err)
+		}
+	}
+
+	ws := DefaultWorkspaceConfig(name)
+	if err := SaveWorkspace(home, ws); err != nil {
+		return WorkspaceConfig{}, err
+	}
+
+	mc, err := LoadMachineConfig(home)
+	if err != nil {
+		return WorkspaceConfig{}, err
+	}
+	mc.DefaultWorkspace = name
+	if err := SaveMachineConfig(home, mc); err != nil {
+		return WorkspaceConfig{}, err
+	}
+	return ws, nil
+}
+
+func LoadWorkspace(home, name string) (WorkspaceConfig, error) {
+	if err := ValidateSlug("workspace name", name); err != nil {
+		return WorkspaceConfig{}, err
+	}
+	data, err := os.ReadFile(WorkspaceConfigPath(home, name))
+	if err != nil {
+		return WorkspaceConfig{}, fmt.Errorf("read workspace %q: %w", name, err)
+	}
+	ws := DefaultWorkspaceConfig(name)
+	if err := yaml.Unmarshal(data, &ws); err != nil {
+		return WorkspaceConfig{}, fmt.Errorf("parse workspace %q: %w", name, err)
+	}
+	if ws.Name == "" {
+		ws.Name = name
+	}
+	for i := range ws.Repos {
+		if ws.Repos[i].Branch == "" {
+			ws.Repos[i].Branch = "main"
+		}
+	}
+	return ws, nil
+}
+
+func SaveWorkspace(home string, ws WorkspaceConfig) error {
+	if err := ValidateSlug("workspace name", ws.Name); err != nil {
+		return err
+	}
+	return writeYAMLAtomic(WorkspaceConfigPath(home, ws.Name), ws, 0o644)
+}
+
+func ListWorkspaces(home string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(home, "workspaces"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list workspaces: %w", err)
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if _, err := os.Stat(WorkspaceConfigPath(home, e.Name())); err == nil {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// AddRepo registers a local git repository path in the workspace (idempotent update if name exists).
+func (ws *WorkspaceConfig) AddRepo(repo RepoConfig) error {
+	absPath, err := filepath.Abs(repo.Path)
+	if err != nil {
+		return fmt.Errorf("resolve repo path %q: %w", repo.Path, err)
+	}
+	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
+		absPath = resolved
+	}
+	info, err := os.Stat(absPath)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("repo path %q is not an accessible directory", absPath)
+	}
+	if _, err := os.Stat(filepath.Join(absPath, ".git")); err != nil {
+		return fmt.Errorf("repo path %q is not a git repository (missing .git)", absPath)
+	}
+
+	if repo.Name == "" {
+		repo.Name = filepath.Base(absPath)
+	}
+	if err := ValidateSlug("repo name", repo.Name); err != nil {
+		return err
+	}
+	if repo.Branch == "" {
+		repo.Branch = "main"
+	}
+	repo.Path = absPath
+
+	for i, existing := range ws.Repos {
+		if existing.Name == repo.Name {
+			ws.Repos[i] = repo
+			return nil
+		}
+		if existing.Path == repo.Path {
+			return fmt.Errorf("repo path %q already registered as %q", repo.Path, existing.Name)
+		}
+	}
+	ws.Repos = append(ws.Repos, repo)
+	return nil
+}
+
+func (ws WorkspaceConfig) FindRepo(name string) (RepoConfig, bool) {
+	for _, r := range ws.Repos {
+		if r.Name == name {
+			return r, true
+		}
+	}
+	return RepoConfig{}, false
+}
+
+// ResolveWorkspace finds the workspace to operate on using explicit name, cwd match, default_workspace, or sole workspace.
+func ResolveWorkspace(home, explicit, cwd string) (WorkspaceConfig, string, error) {
+	if explicit != "" {
+		ws, err := LoadWorkspace(home, explicit)
+		return ws, matchRepoForDir(ws, cwd), err
+	}
+
+	if cwd != "" {
+		absCwd, err := filepath.Abs(cwd)
+		if err == nil {
+			if resolved, err := filepath.EvalSymlinks(absCwd); err == nil {
+				absCwd = resolved
+			}
+			names, err := ListWorkspaces(home)
+			if err == nil {
+				for _, name := range names {
+					ws, err := LoadWorkspace(home, name)
+					if err != nil {
+						continue
+					}
+					if repoName := matchRepoForDir(ws, absCwd); repoName != "" {
+						return ws, repoName, nil
+					}
+				}
+			}
+		}
+	}
+
+	mc, err := LoadMachineConfig(home)
+	if err != nil {
+		return WorkspaceConfig{}, "", err
+	}
+	if mc.DefaultWorkspace != "" {
+		ws, err := LoadWorkspace(home, mc.DefaultWorkspace)
+		if err == nil {
+			return ws, matchRepoForDir(ws, cwd), nil
+		}
+	}
+
+	names, err := ListWorkspaces(home)
+	if err != nil {
+		return WorkspaceConfig{}, "", err
+	}
+	if len(names) == 1 {
+		ws, err := LoadWorkspace(home, names[0])
+		return ws, matchRepoForDir(ws, cwd), err
+	}
+	if len(names) == 0 {
+		return WorkspaceConfig{}, "", errors.New("no workspaces found; run 'vecmesh init <name>' first")
+	}
+	return WorkspaceConfig{}, "", fmt.Errorf("multiple workspaces (%s); pass --workspace", strings.Join(names, ", "))
+}
+
+func matchRepoForDir(ws WorkspaceConfig, cwd string) string {
+	if cwd == "" {
+		return ""
+	}
+	absCwd, err := filepath.Abs(cwd)
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(absCwd); err == nil {
+		absCwd = resolved
+	}
+	bestLen := -1
+	bestName := ""
+	for _, r := range ws.Repos {
+		rp := filepath.Clean(r.Path)
+		if absCwd == rp || strings.HasPrefix(absCwd, rp+string(filepath.Separator)) {
+			if len(rp) > bestLen {
+				bestLen = len(rp)
+				bestName = r.Name
+			}
+		}
+	}
+	return bestName
+}
+
+func writeYAMLAtomic(path string, v any, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("create dir %s: %w", dir, err)
+	}
+	data, err := yaml.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("marshal yaml %s: %w", path, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temp file in %s: %w", dir, err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+
+	if err := tmp.Chmod(perm); err != nil {
+		tmp.Close()
+		return fmt.Errorf("chmod temp file: %w", err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fmt.Errorf("write temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp file: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("replace %s: %w", path, err)
+	}
+	return nil
+}

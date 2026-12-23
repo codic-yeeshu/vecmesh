@@ -24,5 +24,16 @@ Start here to understand the entire project in minutes:
 
 ## Status
 
-**Phase:** Foundation & Design Lock (pre-Milestone 1).  
-Next up: Initialize the Go module and implement **Milestone 1** (Core Local Engine + stdio MCP). See [docs/ROADMAP.md](./docs/ROADMAP.md).
+**Phase:** Milestone 1 Complete (Core Local Engine + `stdio` MCP).  
+Next up: **Milestone 2** — Gemini `gemini-embedding-2` + `sqlite-vec` hybrid RRF search, background feature/commit summarizer, and self-healing `save_finding` notes. See [docs/ROADMAP.md](./docs/ROADMAP.md).
+
+### Quick Start (Milestone 1)
+
+```bash
+make build
+./bin/vecmesh init my-workspace
+./bin/vecmesh add /path/to/repo --role "Backend API"
+./bin/vecmesh sync
+./bin/vecmesh status
+./bin/vecmesh mcp   # connect from your coding agent over stdio
+```

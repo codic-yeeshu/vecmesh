@@ -25,6 +25,9 @@ coverage.html
 *.age
 credentials.json
 
+# Local learning notes
+/learning/
+
 # OS / Editor
 .DS_Store
 .idea/

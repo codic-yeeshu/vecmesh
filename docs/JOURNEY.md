@@ -31,3 +31,26 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
     2. Isolate embedding model vectors in `chunks_vec` with explicit `meta.embedding_model` tracking so `vecmesh reembed` can switch providers without re-parsing ASTs or re-summarizing features (ADR-007).
     3. Use Day-0 Snapshot Baseline at `origin/main` HEAD + shallow 20-merge window + 50-merge diff-jump fallback so 1,000+ commit repos onboard cleanly (ADR-006).
   * Next step: Initialize `git` repo, Go module (`go.mod`), and begin **Milestone 1**.
+
+### 2026-12-22 — `milestone-1` — Core Local Engine, Tree-sitter Extractors & `stdio` MCP
+* **Milestone:** Milestone 1
+* **What changed:**
+  * Initialized Go module (`github.com/codic-yeeshu/vecmesh`), `Makefile` (`-tags sqlite_fts5`), and installed Ponytail workspace skills/rules under `.agents/`.
+  * Implemented machine/workspace config (`internal/config`), non-invasive git reader with `git cat-file --batch` streaming and secret/ignore exclusions (`internal/git`), and SQLite schema v1 with `FTS5` sync triggers, `sqlite-vec` `chunks_vec` helper, clean tombstoning, and recursive CTE `TraceImpact` (`internal/store`).
+  * Implemented pluggable `SymbolExtractor` with Tree-sitter grammars for Go, TypeScript/TSX/JS/JSX, and Python (`internal/extract`), Track A full/incremental sync engine (`internal/sync`), `stdio` MCP server (`search_context`, `trace_impact`, `sync_status` + local drift footer in `internal/mcp`), and stdlib `flag` CLI (`cmd/vecmesh`).
+* **Key files:** `cmd/vecmesh/main.go`, `internal/config/config.go`, `internal/git/git.go`, `internal/git/ignore.go`, `internal/store/store.go`, `internal/store/query.go`, `internal/extract/{extract,go_extractor,ts_extractor,python_extractor}.go`, `internal/sync/sync.go`, `internal/mcp/server.go`, `Makefile`
+* **Why / Notes / Gotchas:**
+  * **Build tag required:** `mattn/go-sqlite3` requires `-tags sqlite_fts5` to enable FTS5 virtual tables (`make build` / `make test` include it).
+  * **Cold CGO compile time:** Compiling `tree-sitter-typescript` (both `typescript` and `tsx` C grammars) + `go-sqlite3` cold with `-race` takes ~3–4 minutes on first build; subsequent builds hit Go's build cache in seconds.
+  * **CLI simplicity:** Used stdlib `flag` instead of Cobra for the 5 subcommands to keep dependencies and binary startup lean.
+  * **Edge resolution shortcut:** `Store.ResolveEdges` matches same-file, qualified, and low-ambiguity short symbol names (`COUNT <= 3`) without full type inference; upgrade when language-specific import scoping is needed.
+
+### 2026-12-23 — `m1-query-fixes` — Deduplicate Downstream Callees & Boost Exact Symbol Ranking
+* **Milestone:** Milestone 1 (Polish)
+* **What changed:**
+  * Dropped `d.call_line` from `calleeSQL`'s `GROUP BY` in `internal/store/query.go` (using `MIN(d.call_line)` / `MIN(d.depth)`) so repeated calls to the same callee emit a single row per `(symbol, edge_type)`.
+  * Added tiered exact/qualified/prefix/substring `symbols.name` boosting + non-test priority ahead of raw FTS5 `bm25()` in `SearchFTS` so long function definitions rank #1 over short structs/tests.
+  * Increased `formatDriftFooter` timeout from `150ms` to `500ms` to eliminate flaky timeouts under heavy parallel `-race` CPU load.
+* **Key files:** `internal/store/query.go`, `internal/store/store_test.go`, `internal/mcp/server.go`
+* **Why / Notes / Gotchas:**
+  * Raw BM25 length normalization penalizes real multi-line symbol definitions when a query term repeats densely in a 3-line struct or test; escaping SQLite `LIKE` wildcards (`%`, `_`, `\`) keeps underscore identifiers (`sync_jobs`) exact.
