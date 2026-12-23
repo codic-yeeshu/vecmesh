@@ -27,6 +27,43 @@ type AIConfig struct {
 	SummarizerProvider string `yaml:"summarizer_provider"`
 	SummarizerModel    string `yaml:"summarizer_model,omitempty"`
 	OllamaHost         string `yaml:"ollama_host,omitempty"`
+	OpenAIBaseURL      string `yaml:"openai_base_url,omitempty"`
+	GeminiAPIKey       string `yaml:"gemini_api_key,omitempty"`
+	OpenAIAPIKey       string `yaml:"openai_api_key,omitempty"`
+}
+
+func (a AIConfig) EffectiveGeminiKey() string {
+	if v := strings.TrimSpace(os.Getenv("GEMINI_API_KEY")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(a.GeminiAPIKey)
+}
+
+func (a AIConfig) EffectiveOpenAIKey() string {
+	if v := strings.TrimSpace(os.Getenv("OPENAI_API_KEY")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(a.OpenAIAPIKey)
+}
+
+func (a AIConfig) EffectiveOpenAIBaseURL() string {
+	if v := strings.TrimSpace(os.Getenv("OPENAI_BASE_URL")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	if v := strings.TrimSpace(a.OpenAIBaseURL); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	return "https://api.openai.com"
+}
+
+func (a AIConfig) EffectiveOllamaHost() string {
+	if v := strings.TrimSpace(os.Getenv("OLLAMA_HOST")); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	if v := strings.TrimSpace(a.OllamaHost); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	return "http://localhost:11434"
 }
 
 // WorkspaceConfig lives at ~/.vecmesh/workspaces/<name>/workspace.yaml.
@@ -76,6 +113,7 @@ func DefaultMachineConfig() MachineConfig {
 			EmbeddingModel:     "gemini-embedding-2",
 			EmbeddingDims:      1536,
 			SummarizerProvider: "gemini",
+			SummarizerModel:    "gemini-3.5-flash-lite",
 		},
 	}
 }
@@ -118,6 +156,14 @@ func RepoDBPath(home, workspace, repoName string) string {
 	return filepath.Join(WorkspaceDir(home, workspace), "data", repoName+".db")
 }
 
+func CuratedNotesPath(home, workspace string) string {
+	return filepath.Join(WorkspaceDir(home, workspace), "curated", "notes.jsonl")
+}
+
+func WorkerLogPath(home, workspace string) string {
+	return filepath.Join(WorkspaceDir(home, workspace), "worker.log")
+}
+
 func LoadMachineConfig(home string) (MachineConfig, error) {
 	cfg := DefaultMachineConfig()
 	data, err := os.ReadFile(MachineConfigPath(home))
@@ -139,6 +185,12 @@ func LoadMachineConfig(home string) (MachineConfig, error) {
 	if cfg.AI.EmbeddingProvider == "" {
 		cfg.AI.EmbeddingProvider = "gemini"
 	}
+	if cfg.AI.SummarizerProvider == "" {
+		cfg.AI.SummarizerProvider = "gemini"
+	}
+	if cfg.AI.SummarizerModel == "" && cfg.AI.SummarizerProvider == "gemini" {
+		cfg.AI.SummarizerModel = "gemini-3.5-flash-lite"
+	}
 	return cfg, nil
 }
 
@@ -157,7 +209,7 @@ func InitWorkspace(home, name string) (WorkspaceConfig, error) {
 
 	wsDir := WorkspaceDir(home, name)
 	for _, sub := range []string{"data", "curated"} {
-		if err := os.MkdirAll(filepath.Join(wsDir, sub), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(wsDir, sub), 0o700); err != nil {
 			return WorkspaceConfig{}, fmt.Errorf("create workspace dir: %w", err)
 		}
 	}
@@ -205,7 +257,7 @@ func SaveWorkspace(home string, ws WorkspaceConfig) error {
 	if err := ValidateSlug("workspace name", ws.Name); err != nil {
 		return err
 	}
-	return writeYAMLAtomic(WorkspaceConfigPath(home, ws.Name), ws, 0o644)
+	return writeYAMLAtomic(WorkspaceConfigPath(home, ws.Name), ws, 0o600)
 }
 
 func ListWorkspaces(home string) ([]string, error) {
@@ -359,7 +411,7 @@ func matchRepoForDir(ws WorkspaceConfig, cwd string) string {
 
 func writeYAMLAtomic(path string, v any, perm os.FileMode) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create dir %s: %w", dir, err)
 	}
 	data, err := yaml.Marshal(v)

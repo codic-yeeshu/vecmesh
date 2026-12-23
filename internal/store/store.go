@@ -15,7 +15,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-const SchemaVersion = "1"
+const SchemaVersion = "2"
 
 func init() {
 	sqlite_vec.Auto()
@@ -79,17 +79,23 @@ type SyncJob struct {
 }
 
 type RepoStats struct {
-	FileCount      int
-	SymbolCount    int
-	EdgeCount      int
-	ResolvedEdges  int
-	ChunkCount     int
-	HasVecTable    bool
-	LastASTSHA     string
-	LastSummarySHA string
-	EmbeddingModel string
-	EmbeddingDims  string
-	Branch         string
+	FileCount         int
+	SymbolCount       int
+	EdgeCount         int
+	ResolvedEdges     int
+	ChunkCount        int
+	VecCount          int
+	FeatureCount      int
+	CommitCount       int
+	NoteCount         int
+	StaleNoteCount    int
+	HasVecTable       bool
+	LastASTSHA        string
+	LastSummarySHA    string
+	EmbeddingProvider string
+	EmbeddingModel    string
+	EmbeddingDims     string
+	Branch            string
 }
 
 const schemaV1 = `
@@ -194,6 +200,10 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 	if _, err := db.ExecContext(ctx, schemaV1); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init schema v1 in %s: %w", dbPath, err)
+	}
+	if _, err := db.ExecContext(ctx, schemaV2); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init schema v2 in %s: %w", dbPath, err)
 	}
 
 	s := &Store{db: db, path: dbPath}
@@ -521,8 +531,22 @@ func (s *Store) Stats(ctx context.Context) (RepoStats, error) {
 		}
 	}
 	st.HasVecTable = s.HasVecTable(ctx)
+	if st.HasVecTable {
+		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chunks_vec`).Scan(&st.VecCount)
+	}
+	if s.hasTable(ctx, "features") {
+		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM features`).Scan(&st.FeatureCount)
+	}
+	if s.hasTable(ctx, "commit_log") {
+		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM commit_log`).Scan(&st.CommitCount)
+	}
+	if s.hasTable(ctx, "agent_notes") {
+		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_notes`).Scan(&st.NoteCount)
+		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_notes WHERE status = 'needs_review'`).Scan(&st.StaleNoteCount)
+	}
 	st.LastASTSHA, _ = s.GetMeta(ctx, "last_ast_sha")
 	st.LastSummarySHA, _ = s.GetMeta(ctx, "last_summary_sha")
+	st.EmbeddingProvider, _ = s.GetMeta(ctx, "embedding_provider")
 	st.EmbeddingModel, _ = s.GetMeta(ctx, "embedding_model")
 	st.EmbeddingDims, _ = s.GetMeta(ctx, "embedding_dims")
 	st.Branch, _ = s.GetMeta(ctx, "branch")

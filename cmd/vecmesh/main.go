@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/codic-yeeshu/vecmesh/internal/ai"
 	"github.com/codic-yeeshu/vecmesh/internal/config"
 	mcpserver "github.com/codic-yeeshu/vecmesh/internal/mcp"
 	"github.com/codic-yeeshu/vecmesh/internal/store"
@@ -43,6 +46,12 @@ func run(ctx context.Context, args []string) error {
 		return cmdAdd(home, args[1:])
 	case "sync":
 		return cmdSync(ctx, home, args[1:])
+	case "worker":
+		return cmdWorker(ctx, home, args[1:])
+	case "reembed":
+		return cmdReembed(ctx, home, args[1:])
+	case "config":
+		return cmdConfig(home, args[1:])
 	case "mcp":
 		return cmdMCP(ctx, home, args[1:])
 	case "status":
@@ -117,6 +126,8 @@ func cmdSync(ctx context.Context, home string, args []string) error {
 	repoFilter := fs.String("repo", "", "sync only this repo")
 	noFetch := fs.Bool("no-fetch", false, "skip git fetch origin before indexing")
 	full := fs.Bool("full", false, "force a full re-index instead of incremental diff")
+	astOnly := fs.Bool("ast-only", false, "run Track A AST + FTS5 sync only (skip embeddings and summaries)")
+	bg := fs.Bool("bg", false, "run full two-track sync in a detached low-priority background worker")
 	if err := parseFlagsFlexible(fs, args); err != nil {
 		return err
 	}
@@ -130,10 +141,72 @@ func cmdSync(ctx context.Context, home string, args []string) error {
 		return fmt.Errorf("workspace %q has no repositories; run 'vecmesh add <path>' first", ws.Name)
 	}
 
-	opts := sync.Options{Fetch: !*noFetch, ForceFull: *full}
+	if *bg {
+		if *repoFilter != "" {
+			if _, ok := ws.FindRepo(*repoFilter); !ok {
+				return fmt.Errorf("repo %q not found in workspace %q", *repoFilter, ws.Name)
+			}
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("resolve executable: %w", err)
+		}
+		pid, logPath, err := sync.SpawnBackgroundWorker(exe, home, ws.Name, *repoFilter, *noFetch, *full)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Started background sync worker (pid %d) for workspace %q\nLog: %s\n", pid, ws.Name, logPath)
+		return nil
+	}
+
+	return runSyncPipeline(ctx, home, ws, *repoFilter, sync.Options{Fetch: !*noFetch, ForceFull: *full}, !*astOnly)
+}
+
+func cmdWorker(ctx context.Context, home string, args []string) error {
+	sync.LowerPriority()
+	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
+	wsName := fs.String("workspace", "", "workspace name")
+	repoFilter := fs.String("repo", "", "sync only this repo")
+	noFetch := fs.Bool("no-fetch", false, "skip git fetch origin before indexing")
+	full := fs.Bool("full", false, "force a full re-index")
+	if err := parseFlagsFlexible(fs, args); err != nil {
+		return err
+	}
+	ws, _, err := config.ResolveWorkspace(home, *wsName, "")
+	if err != nil {
+		return err
+	}
+	fmt.Printf("[%s] worker started for workspace %q\n", time.Now().UTC().Format(time.RFC3339), ws.Name)
+	if err := runSyncPipeline(ctx, home, ws, *repoFilter, sync.Options{Fetch: !*noFetch, ForceFull: *full}, true); err != nil {
+		return err
+	}
+	fmt.Printf("[%s] worker finished cleanly\n", time.Now().UTC().Format(time.RFC3339))
+	return nil
+}
+
+func runSyncPipeline(ctx context.Context, home string, ws config.WorkspaceConfig, repoFilter string, opts sync.Options, withAI bool) error {
+	var (
+		emb ai.Embedder
+		sum ai.Summarizer
+	)
+	if withAI {
+		mc, err := config.LoadMachineConfig(home)
+		if err != nil {
+			return err
+		}
+		emb, err = ai.NewEmbedder(mc.AI)
+		if err != nil {
+			return err
+		}
+		sum, err = ai.NewSummarizer(mc.AI)
+		if err != nil {
+			return err
+		}
+	}
+
 	matched := 0
 	for _, repo := range ws.Repos {
-		if *repoFilter != "" && repo.Name != *repoFilter {
+		if repoFilter != "" && repo.Name != repoFilter {
 			continue
 		}
 		matched++
@@ -145,12 +218,132 @@ func cmdSync(ctx context.Context, home string, args []string) error {
 		if len(short) > 7 {
 			short = short[:7]
 		}
-		fmt.Printf("[%s] %s %s@%s: +%d files, -%d deleted, %d symbols, %d chunks (%s)\n",
-			res.RepoName, res.Mode, res.Ref, short, res.FilesIndexed, res.FilesDeleted, res.Symbols, res.Chunks, res.Duration.Round(1e6))
+		fmt.Printf("[%s] ast %s %s@%s: +%d files, -%d deleted, %d symbols, %d chunks, %d stale notes (%s)\n",
+			res.RepoName, res.Mode, res.Ref, short, res.FilesIndexed, res.FilesDeleted, res.Symbols, res.Chunks, res.StaleNotes, res.Duration.Round(1e6))
+
+		if !withAI {
+			continue
+		}
+		if emb != nil {
+			er, err := sync.EmbedRepo(ctx, home, ws.Name, repo, emb, ws.Policy.DailyTokenBudget)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "[%s] embed skipped: %v\n", repo.Name, err)
+			} else if er.ChunksEmbedded > 0 || er.Paused {
+				fmt.Printf("[%s] embed (%s/%s): +%d chunks, ~%d tokens (paused=%v)\n",
+					repo.Name, emb.Provider(), emb.Model(), er.ChunksEmbedded, er.TokensUsed, er.Paused)
+			}
+		}
+		if sum != nil {
+			sr, err := sync.SummarizeRepo(ctx, home, ws.Name, repo, sum, ws.Policy)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "[%s] summarize skipped: %v\n", repo.Name, err)
+			} else if sr.Mode != "noop" {
+				fmt.Printf("[%s] track-b %s (%s/%s): %d features, %d commits, ~%d tokens (paused=%v)\n",
+					repo.Name, sr.Mode, sum.Provider(), sum.Model(), sr.FeaturesUpdated, sr.CommitsLogged, sr.TokensUsed, sr.Paused)
+			}
+		}
+	}
+	if matched == 0 {
+		return fmt.Errorf("repo %q not found in workspace %q", repoFilter, ws.Name)
+	}
+	return nil
+}
+
+func cmdReembed(ctx context.Context, home string, args []string) error {
+	fs := flag.NewFlagSet("reembed", flag.ContinueOnError)
+	wsName := fs.String("workspace", "", "workspace name")
+	repoFilter := fs.String("repo", "", "reembed only this repo")
+	if err := parseFlagsFlexible(fs, args); err != nil {
+		return err
+	}
+
+	cwd, _ := os.Getwd()
+	ws, _, err := config.ResolveWorkspace(home, *wsName, cwd)
+	if err != nil {
+		return err
+	}
+	mc, err := config.LoadMachineConfig(home)
+	if err != nil {
+		return err
+	}
+	emb, err := ai.NewEmbedder(mc.AI)
+	if err != nil {
+		return err
+	}
+	if emb == nil {
+		return errors.New("no embedding provider configured; export GEMINI_API_KEY / OPENAI_API_KEY or run 'vecmesh config set ai.embedding_provider ollama'")
+	}
+
+	matched := 0
+	for _, repo := range ws.Repos {
+		if *repoFilter != "" && repo.Name != *repoFilter {
+			continue
+		}
+		matched++
+		er, err := sync.ReembedRepo(ctx, home, ws.Name, repo, emb, ws.Policy.DailyTokenBudget)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("[%s] reembed (%s/%s dims=%d): %d chunks, ~%d tokens (paused=%v)\n",
+			repo.Name, emb.Provider(), emb.Model(), emb.Dims(), er.ChunksEmbedded, er.TokensUsed, er.Paused)
 	}
 	if matched == 0 {
 		return fmt.Errorf("repo %q not found in workspace %q", *repoFilter, ws.Name)
 	}
+	return nil
+}
+
+func cmdConfig(home string, args []string) error {
+	mc, err := config.LoadMachineConfig(home)
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 || args[0] == "show" {
+		fmt.Printf("Machine config (%s):\n", config.MachineConfigPath(home))
+		fmt.Printf("  default_workspace:      %s\n", mc.DefaultWorkspace)
+		fmt.Printf("  ai.embedding_provider:  %s\n", mc.AI.EmbeddingProvider)
+		fmt.Printf("  ai.embedding_model:     %s\n", mc.AI.EmbeddingModel)
+		fmt.Printf("  ai.embedding_dims:      %d\n", mc.AI.EmbeddingDims)
+		fmt.Printf("  ai.summarizer_provider: %s\n", mc.AI.SummarizerProvider)
+		fmt.Printf("  ai.summarizer_model:    %s\n", mc.AI.SummarizerModel)
+		fmt.Printf("  ai.ollama_host:         %s\n", mc.AI.EffectiveOllamaHost())
+		fmt.Printf("  ai.openai_base_url:     %s\n", mc.AI.EffectiveOpenAIBaseURL())
+		fmt.Printf("  gemini_key_configured:  %v\n", mc.AI.EffectiveGeminiKey() != "")
+		fmt.Printf("  openai_key_configured:  %v\n", mc.AI.EffectiveOpenAIKey() != "")
+		return nil
+	}
+	if args[0] != "set" || len(args) != 3 {
+		return errors.New("usage: vecmesh config [show | set <key> <value>]")
+	}
+	key, val := args[1], args[2]
+	switch key {
+	case "default_workspace":
+		mc.DefaultWorkspace = val
+	case "ai.embedding_provider":
+		mc.AI.EmbeddingProvider = val
+	case "ai.embedding_model":
+		mc.AI.EmbeddingModel = val
+	case "ai.embedding_dims":
+		dims, err := strconv.Atoi(val)
+		if err != nil || dims <= 0 {
+			return fmt.Errorf("invalid ai.embedding_dims %q", val)
+		}
+		mc.AI.EmbeddingDims = dims
+	case "ai.summarizer_provider":
+		mc.AI.SummarizerProvider = val
+	case "ai.summarizer_model":
+		mc.AI.SummarizerModel = val
+	case "ai.ollama_host":
+		mc.AI.OllamaHost = val
+	case "ai.openai_base_url":
+		mc.AI.OpenAIBaseURL = val
+	default:
+		return fmt.Errorf("unknown config key %q", key)
+	}
+	if err := config.SaveMachineConfig(home, mc); err != nil {
+		return err
+	}
+	fmt.Printf("Updated %s = %s\n", key, val)
 	return nil
 }
 
@@ -192,8 +385,9 @@ func cmdStatus(ctx context.Context, home string, args []string) error {
 		if len(sha) > 7 {
 			sha = sha[:7]
 		}
-		fmt.Printf("  - %-16s %s@%-7s  files=%d symbols=%d edges=%d(%d resolved) chunks=%d\n",
-			r.Name, r.Branch, sha, stats.FileCount, stats.SymbolCount, stats.EdgeCount, stats.ResolvedEdges, stats.ChunkCount)
+		fmt.Printf("  - %-16s %s@%-7s  files=%d syms=%d chunks=%d vecs=%d feats=%d commits=%d notes=%d(stale=%d)\n",
+			r.Name, r.Branch, sha, stats.FileCount, stats.SymbolCount, stats.ChunkCount,
+			stats.VecCount, stats.FeatureCount, stats.CommitCount, stats.NoteCount, stats.StaleNoteCount)
 	}
 	return nil
 }
@@ -202,23 +396,23 @@ func printUsage() {
 	fmt.Print(`vecmesh — local-first codebase intelligence & stdio MCP server (0 MB idle RAM)
 
 VecMesh indexes your git repositories against origin/<branch> into compact per-repo
-SQLite databases (Tree-sitter AST symbols, call graph, and FTS5 code chunks) without
-ever modifying your active branch or uncommitted working-tree files.
+SQLite databases (Tree-sitter AST symbols, call graph, FTS5 + sqlite-vec hybrid search,
+feature/commit summaries, and self-healing agent findings) without ever modifying your
+active branch or uncommitted working-tree files.
 
 Core Concepts:
   Workspace   A named group of one or more related repositories stored under
               ~/.vecmesh/workspaces/<name>/ (override with VECMESH_HOME). Each repo
               gets its own isolated SQLite file at data/<repo>.db.
-  Sync        Fetches origin/<branch> non-invasively and reads files directly from
-              git objects (git cat-file --batch). First run builds a full Day-0 AST +
-              FTS5 baseline; subsequent runs diff only added, modified, renamed, or
-              deleted files since last_ast_sha and tombstone stale rows cleanly.
+  Sync        Two-track non-invasive sync against origin/<branch>:
+              - Track A: AST + FTS5 + hash-pinned note staleness check ($0, seconds).
+              - Track B: Batched embeddings (sqlite-vec) + Day-0 module summaries +
+                commit-by-commit history (with >50 merge diff-jump fallback & token cap).
               Secrets (.env*, *.pem, *.key, id_rsa*, credentials.json, *.age) are
               always excluded.
-  MCP Server  Runs on demand over stdio for AI coding agents (Antigravity, Claude Code,
-              Cursor, etc.) in read-only SQLite mode. Exposes search_context,
-              trace_impact, and sync_status with exact file:line citations and a fast
-              (<20 ms) local-drift footer showing uncommitted changes vs. indexed main.
+  MCP Server  Runs on demand over stdio (0 MB idle RAM) exposing search_context,
+              trace_impact, get_feature, save_finding, and sync_status with exact
+              file:line citations and a self-directing local-drift footer.
 
 Usage:
   vecmesh <command> [arguments] [flags]
@@ -234,16 +428,27 @@ Commands:
         --branch     Branch to track on origin/locally (default: main)
         --role       Short description of the repo's purpose (shown to agents)
 
-  sync [--workspace <ws>] [--repo <name>] [--no-fetch] [--full]
-      Build or incrementally update the AST + FTS5 index from origin/<branch>.
+  sync [--workspace <ws>] [--repo <name>] [--no-fetch] [--full] [--ast-only] [--bg]
+      Build or incrementally update the AST, vector, and feature/commit index.
         --workspace  Target workspace
         --repo       Sync only a single named repo in the workspace
         --no-fetch   Skip 'git fetch origin <branch>' (index current local ref)
         --full       Force a full re-index instead of incremental git diff
+        --ast-only   Run Track A (AST + FTS5 + note staleness) only; skip AI stages
+        --bg         Launch a detached low-priority background worker and exit
+
+  reembed [--workspace <ws>] [--repo <name>]
+      Drop chunks_vec and re-embed directly from stored chunks.text using the
+      current machine embedding model (zero AST re-parse or summary loss).
+
+  config [show | set <key> <value>]
+      Inspect or update machine-local AI provider settings (~/.vecmesh/config.yaml).
+      Keys: ai.embedding_provider, ai.embedding_model, ai.embedding_dims,
+            ai.summarizer_provider, ai.summarizer_model, ai.ollama_host,
+            ai.openai_base_url, default_workspace
 
   status [--workspace <ws>]
-      Show workspace repos, indexed commit SHA, file/symbol/edge/chunk counts, and
-      cloud sync mode.
+      Show workspace repos, indexed SHAs, AST/vector/feature/commit/note counts.
 
   mcp [--workspace <ws>]
       Start the stdio MCP server (stdout is reserved for JSON-RPC messages).
@@ -255,12 +460,15 @@ Commands:
       Show this help message.
 
 Environment:
-  VECMESH_HOME   Override base data directory (default: ~/.vecmesh)
+  VECMESH_HOME     Override base data directory (default: ~/.vecmesh)
+  GEMINI_API_KEY   Gemini API key (default: gemini-embedding-2 + gemini-3.5-flash-lite)
+  OPENAI_API_KEY   OpenAI-compatible API key (optional OPENAI_BASE_URL)
+  OLLAMA_HOST      Local Ollama endpoint (default: http://localhost:11434)
 
 Quick Start:
   vecmesh init acme
   vecmesh add ~/work/order-api --role "Go REST API for orders"
-  vecmesh sync
+  vecmesh sync --bg
   vecmesh status
   vecmesh mcp
 `)

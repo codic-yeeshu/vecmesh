@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/codic-yeeshu/vecmesh/internal/config"
+	"github.com/codic-yeeshu/vecmesh/internal/store"
 	"github.com/codic-yeeshu/vecmesh/internal/sync"
 )
 
@@ -120,7 +121,55 @@ func TestMCPToolsEndToEndWithDriftFooter(t *testing.T) {
 		t.Fatalf("unexpected trace_impact output:\n%s", traceText)
 	}
 
-	// 3. sync_status
+	// 4. save_finding security checks (reject secret/.env, reject absolute paths, unpinned -> needs_review) & get_feature
+	if res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "save_finding",
+		Arguments: map[string]any{"title": "Secret", "body": "Probe", "pinned_files": []string{".env"}},
+	}); err == nil && !res.IsError {
+		t.Fatalf("expected save_finding to reject .env secret file, got %+v", res)
+	}
+	if res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "save_finding",
+		Arguments: map[string]any{"title": "Abs", "body": "Probe", "pinned_files": []string{"/etc/passwd"}},
+	}); err == nil && !res.IsError {
+		t.Fatalf("expected save_finding to reject absolute path, got %+v", res)
+	}
+	unpinnedRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "save_finding",
+		Arguments: map[string]any{"title": "Unpinned", "body": "Needs check", "pinned_files": []string{}},
+	})
+	if err != nil || !strings.Contains(extractText(t, unpinnedRes), "needs_review") {
+		t.Fatalf("expected unpinned finding to be needs_review, got res=%+v err=%v", unpinnedRes, err)
+	}
+
+	saveRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "save_finding",
+		Arguments: map[string]any{
+			"title":        "Stripe idempotency",
+			"body":         "ProcessPayment requires order_id as idempotency key.",
+			"pinned_files": []string{"pay.go"},
+			"scope":        "symbol",
+		},
+	})
+	if err != nil {
+		t.Fatalf("save_finding: %v", err)
+	}
+	if saveText := extractText(t, saveRes); !strings.Contains(saveText, "Stripe idempotency") || !strings.Contains(saveText, "verified") {
+		t.Fatalf("unexpected save_finding output:\n%s", saveText)
+	}
+
+	featRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_feature",
+		Arguments: map[string]any{"name_or_domain": "Stripe"},
+	})
+	if err != nil {
+		t.Fatalf("get_feature: %v", err)
+	}
+	if featText := extractText(t, featRes); !strings.Contains(featText, "Stripe idempotency") {
+		t.Fatalf("expected saved finding in get_feature, got:\n%s", featText)
+	}
+
+	// 5. sync_status
 	statusRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "sync_status",
 		Arguments: map[string]any{},
@@ -129,8 +178,42 @@ func TestMCPToolsEndToEndWithDriftFooter(t *testing.T) {
 		t.Fatalf("sync_status: %v", err)
 	}
 	statusText := extractText(t, statusRes)
-	if !strings.Contains(statusText, "2 files") || !strings.Contains(statusText, "cloud sync: `none`") {
+	if !strings.Contains(statusText, "2 files") || !strings.Contains(statusText, "2 notes") || !strings.Contains(statusText, "cloud sync: `none`") {
 		t.Fatalf("unexpected sync_status output:\n%s", statusText)
+	}
+
+	// 6. sync_status flags dims-only mismatch on the same embedding model.
+	st, err := store.Open(ctx, config.RepoDBPath(home, "shop", "api"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecreateVecTable(ctx, "gemini", "gemini-embedding-2", 4); err != nil {
+		st.Close()
+		t.Fatal(err)
+	}
+	st.Close()
+
+	mc, err := config.LoadMachineConfig(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc.AI.EmbeddingProvider = "gemini"
+	mc.AI.EmbeddingModel = "gemini-embedding-2"
+	mc.AI.EmbeddingDims = 1536
+	if err := config.SaveMachineConfig(home, mc); err != nil {
+		t.Fatal(err)
+	}
+
+	mismatchRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "sync_status",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("sync_status mismatch check: %v", err)
+	}
+	mismatchText := extractText(t, mismatchRes)
+	if !strings.Contains(mismatchText, "MISMATCH with config gemini/gemini-embedding-2 dims=1536") {
+		t.Fatalf("expected dims mismatch warning in sync_status, got:\n%s", mismatchText)
 	}
 }
 

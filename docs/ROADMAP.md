@@ -28,12 +28,12 @@ Build iteratively in 4 focused milestones. Each milestone produces a working, te
 **Goal:** Add semantic embeddings, throttled background Day-0 + commit-by-commit feature summaries, and hash-pinned `save_finding` memory.
 
 ### Deliverables
-* [ ] Pluggable `Embedder` & `Summarizer` interfaces (Gemini API, OpenAI-compatible API, and local Ollama).
-* [ ] Detached, `nice`-throttled resumable background worker backed by `sync_jobs` (survives sleep/restart, enforces `daily_token_budget`).
-* [ ] Hybrid RRF retrieval (`FTS5` + `sqlite-vec`) with automatic graceful degradation to `FTS5` when offline or mismatched.
-* [ ] `vecmesh reembed` command to switch embedding models cleanly from `chunks.text`.
-* [ ] Day-0 bottom-up module summarizer + shallow recent history window (default: 20 merges) + ongoing Track B commit-by-commit walker (with >50 merge diff-jump fallback).
-* [ ] `curated/notes.jsonl` + `save_finding` & `get_feature` MCP tools + automatic `needs_review` hash-staleness pass on sync.
+* [x] Pluggable `Embedder` & `Summarizer` interfaces (Gemini API, OpenAI-compatible API, and local Ollama).
+* [x] Detached, `nice`-throttled resumable background worker backed by `sync_jobs` (survives sleep/restart, enforces `daily_token_budget`).
+* [x] Hybrid RRF retrieval (`FTS5` + `sqlite-vec`) with automatic graceful degradation to `FTS5` when offline or mismatched.
+* [x] `vecmesh reembed` command to switch embedding models cleanly from `chunks.text`.
+* [x] Day-0 bottom-up module summarizer + shallow recent history window (default: 20 merges) + ongoing Track B commit-by-commit walker (with >50 merge diff-jump fallback).
+* [x] `curated/notes.jsonl` + `save_finding` & `get_feature` MCP tools + automatic `needs_review` hash-staleness pass on sync.
 
 ### Definition of Done
 * Re-syncing after new merges updates only changed chunks/modules and automatically flags any `agent_notes` whose pinned files changed.
