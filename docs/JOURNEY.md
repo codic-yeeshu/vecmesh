@@ -54,3 +54,13 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
 * **Key files:** `internal/store/query.go`, `internal/store/store_test.go`, `internal/mcp/server.go`
 * **Why / Notes / Gotchas:**
   * Raw BM25 length normalization penalizes real multi-line symbol definitions when a query term repeats densely in a 3-line struct or test; escaping SQLite `LIKE` wildcards (`%`, `_`, `\`) keeps underscore identifiers (`sync_jobs`) exact.
+
+### 2026-12-23 — `mcp-agent-guidance` — 3-Layer MCP Agent Guidance (Instructions, Tool Descriptions, Self-Directing Footer)
+* **Milestone:** Milestone 1 (MCP Polish)
+* **What changed:**
+  * Added `mcp.ServerOptions{Instructions: ...}` so MCP hosts receive VecMesh usage and drift rules automatically on `initialize`.
+  * Tightened `search_context`, `trace_impact`, and `sync_status` tool descriptions with explicit trigger & drift-check hints for hosts that omit top-level server instructions.
+  * Upgraded `formatDriftFooter` to self-directing wording (`working tree matches index` when clean vs. `STALE ON DISK: N file(s) differ locally (...)` when dirty) and verified clean, dirty, and `InitializeResult.Instructions` behavior in `internal/mcp/server_test.go`.
+* **Key files:** `internal/mcp/server.go`, `internal/mcp/server_test.go`
+* **Why / Notes / Gotchas:**
+  * Splitting responsibilities across all 3 layers (routing in `Instructions`/tool descriptions, freshness action in the footer) works across all MCP clients with minimal token overhead and avoids banner blindness when clean.

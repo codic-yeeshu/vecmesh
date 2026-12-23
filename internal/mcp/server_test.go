@@ -57,11 +57,6 @@ func TestMCPToolsEndToEndWithDriftFooter(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Introduce local uncommitted drift to verify the <20ms drift footer.
-	if err := os.WriteFile(filepath.Join(repoDir, "pay.go"), []byte("package shop\nfunc ProcessPayment() { /* local edit */ }\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
 	srv := New(home, "shop", repoDir).Build()
 	t1, t2 := mcp.NewInMemoryTransports()
 	if _, err := srv.Connect(ctx, t1, nil); err != nil {
@@ -75,7 +70,31 @@ func TestMCPToolsEndToEndWithDriftFooter(t *testing.T) {
 	}
 	defer session.Close()
 
-	// 1. search_context
+	// 0. Server instructions sent automatically on initialize.
+	initRes := session.InitializeResult()
+	if initRes == nil || !strings.Contains(initRes.Instructions, "STALE ON DISK") || !strings.Contains(initRes.Instructions, "search_context") {
+		t.Fatalf("expected MCP server instructions on initialize, got %+v", initRes)
+	}
+
+	// 1. Clean working-tree footer check before introducing local edits.
+	cleanRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "search_context",
+		Arguments: map[string]any{"query": "stripe intent"},
+	})
+	if err != nil {
+		t.Fatalf("clean search_context: %v", err)
+	}
+	cleanText := extractText(t, cleanRes)
+	if !strings.Contains(cleanText, "working tree matches index (verify live lines before editing)") {
+		t.Fatalf("unexpected clean footer:\n%s", cleanText)
+	}
+
+	// Introduce local uncommitted drift to verify the self-directing STALE ON DISK footer.
+	if err := os.WriteFile(filepath.Join(repoDir, "pay.go"), []byte("package shop\nfunc ProcessPayment() { /* local edit */ }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. search_context with local drift
 	searchRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "search_context",
 		Arguments: map[string]any{"query": "stripe intent"},
@@ -84,7 +103,7 @@ func TestMCPToolsEndToEndWithDriftFooter(t *testing.T) {
 		t.Fatalf("search_context: %v", err)
 	}
 	searchText := extractText(t, searchRes)
-	if !strings.Contains(searchText, "pay.go") || !strings.Contains(searchText, "Local drift: 1 modified files (pay.go)") {
+	if !strings.Contains(searchText, "pay.go") || !strings.Contains(searchText, "STALE ON DISK: 1 file differs locally (pay.go)") {
 		t.Fatalf("unexpected search_context output:\n%s", searchText)
 	}
 

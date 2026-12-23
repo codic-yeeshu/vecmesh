@@ -15,6 +15,8 @@ import (
 
 const Version = "0.1.0"
 
+const serverInstructions = "VecMesh indexes origin/main (not uncommitted local edits) into a fast AST call graph and FTS5 index. Prefer search_context and trace_impact before broad grep/find scans. Always check the [vecmesh] footer at the bottom of each response: if it reports STALE ON DISK files, read those live files from disk before relying on indexed snippets or editing."
+
 type Server struct {
 	home      string
 	workspace string
@@ -46,21 +48,23 @@ func (s *Server) Build() *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "vecmesh",
 		Version: Version,
-	}, nil)
+	}, &mcp.ServerOptions{
+		Instructions: serverInstructions,
+	})
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_context",
-		Description: "Search indexed code chunks and symbols (FTS5 BM25) synced to origin/main. Returns compact file:line citations and a local drift footer.",
+		Description: "Search indexed origin/main symbols and code chunks (FTS5 BM25 with exact-symbol boost). Prefer this before broad grep scans; check the [vecmesh] footer for any locally modified files before editing.",
 	}, s.handleSearchContext)
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "trace_impact",
-		Description: "Trace incoming callers (blast radius) and outgoing callees for a symbol or file using the AST call graph up to N hops.",
+		Description: "Trace multi-hop upstream callers (blast radius) and downstream callees for a symbol or file before refactoring. Check the [vecmesh] footer for locally modified files.",
 	}, s.handleTraceImpact)
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "sync_status",
-		Description: "Show workspace repositories, indexed commit SHAs, file/symbol/chunk counts, sync job history, and local working-tree drift.",
+		Description: "Check workspace repositories, indexed commit SHAs, file/symbol/chunk counts, sync job status, and local working-tree drift.",
 	}, s.handleSyncStatus)
 
 	return srv
@@ -277,10 +281,10 @@ func formatDriftFooter(ctx context.Context, repo config.RepoConfig, sha string) 
 
 	files, err := git.LocalDrift(driftCtx, repo.Path, sha)
 	if err != nil {
-		return fmt.Sprintf("[vecmesh] %s Indexed: %s@%s | Local drift: unavailable", repo.Name, repo.Branch, short)
+		return fmt.Sprintf("[vecmesh] %s Indexed %s@%s — local drift check unavailable; verify live files on disk before editing.", repo.Name, repo.Branch, short)
 	}
 	if len(files) == 0 {
-		return fmt.Sprintf("[vecmesh] %s Indexed: %s@%s | Local drift: clean", repo.Name, repo.Branch, short)
+		return fmt.Sprintf("[vecmesh] %s Indexed %s@%s — working tree matches index (verify live lines before editing).", repo.Name, repo.Branch, short)
 	}
 	shown := files
 	suffix := ""
@@ -288,8 +292,12 @@ func formatDriftFooter(ctx context.Context, repo config.RepoConfig, sha string) 
 		shown = shown[:5]
 		suffix = ", ..."
 	}
-	return fmt.Sprintf("[vecmesh] %s Indexed: %s@%s | Local drift: %d modified files (%s%s)",
-		repo.Name, repo.Branch, short, len(files), strings.Join(shown, ", "), suffix)
+	noun := "files differ"
+	if len(files) == 1 {
+		noun = "file differs"
+	}
+	return fmt.Sprintf("[vecmesh] %s Indexed %s@%s — STALE ON DISK: %d %s locally (%s%s). Read these live files before relying on their indexed snippets or editing.",
+		repo.Name, repo.Branch, short, len(files), noun, strings.Join(shown, ", "), suffix)
 }
 
 func appendFooters(b *strings.Builder, footers []string) {
