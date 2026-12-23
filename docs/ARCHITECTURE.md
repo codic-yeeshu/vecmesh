@@ -43,7 +43,7 @@ flowchart TD
     MCP -->|Reads| LinksDB
     MCP -->|save_finding / link_repos| Curated
     UI --> Local
-    CLI <-->|vecmesh push / pull (when enabled)| Cloud
+    CLI <-->|"vecmesh push / pull (when enabled)"| Cloud
 ```
 
 ---
