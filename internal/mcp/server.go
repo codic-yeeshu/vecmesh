@@ -3,19 +3,24 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/codic-yeeshu/vecmesh/internal/ai"
 	"github.com/codic-yeeshu/vecmesh/internal/config"
+	"github.com/codic-yeeshu/vecmesh/internal/curated"
+	"github.com/codic-yeeshu/vecmesh/internal/extract"
 	"github.com/codic-yeeshu/vecmesh/internal/git"
 	"github.com/codic-yeeshu/vecmesh/internal/store"
 )
 
-const Version = "0.1.0"
+const Version = "0.2.0"
 
-const serverInstructions = "VecMesh indexes origin/main (not uncommitted local edits) into a fast AST call graph and FTS5 index. Prefer search_context and trace_impact before broad grep/find scans. Always check the [vecmesh] footer at the bottom of each response: if it reports STALE ON DISK files, read those live files from disk before relying on indexed snippets or editing."
+const serverInstructions = "VecMesh indexes origin/main (not uncommitted local edits) into a fast AST call graph, FTS5 + sqlite-vec hybrid search, feature summaries, and self-healing agent findings. Prefer search_context, trace_impact, and get_feature before broad grep/find scans, and call save_finding to persist verified non-obvious discoveries pinned to files. Always check the [vecmesh] footer at the bottom of each response: if it reports STALE ON DISK files, read those live files from disk before relying on indexed snippets or editing."
 
 type Server struct {
 	home      string
@@ -24,7 +29,7 @@ type Server struct {
 }
 
 type SearchContextInput struct {
-	Query string `json:"query" jsonschema:"Keyword or symbol query to search in the indexed codebase"`
+	Query string `json:"query" jsonschema:"Keyword, symbol, or semantic query to search in the indexed codebase"`
 	Repo  string `json:"repo,omitempty" jsonschema:"Optional repository name inside the workspace; defaults to current repo or all repos"`
 	Limit int    `json:"limit,omitempty" jsonschema:"Maximum number of results to return (default 10, max 50)"`
 }
@@ -33,6 +38,19 @@ type TraceImpactInput struct {
 	SymbolOrFile string `json:"symbol_or_file" jsonschema:"Symbol name, qualified name, or repository-relative file path to trace"`
 	Repo         string `json:"repo,omitempty" jsonschema:"Repository name inside the workspace; defaults to current repo or sole repo"`
 	Depth        int    `json:"depth,omitempty" jsonschema:"Maximum call-graph hop depth (default 2, max 5)"`
+}
+
+type GetFeatureInput struct {
+	NameOrDomain string `json:"name_or_domain" jsonschema:"Feature name, module path, or domain keyword (e.g. 'internal/store', 'billing')"`
+	Repo         string `json:"repo,omitempty" jsonschema:"Optional repository name inside the workspace; defaults to current repo or all repos"`
+}
+
+type SaveFindingInput struct {
+	Title       string   `json:"title" jsonschema:"Short title summarizing the non-obvious discovery or invariant"`
+	Body        string   `json:"body" jsonschema:"Markdown details explaining the quirk, invariant, or architectural decision"`
+	PinnedFiles []string `json:"pinned_files" jsonschema:"Repository-relative file paths this finding depends on (used for automatic staleness detection)"`
+	Repo        string   `json:"repo,omitempty" jsonschema:"Repository name inside the workspace; defaults to current repo or sole repo"`
+	Scope       string   `json:"scope,omitempty" jsonschema:"Scope of the finding: repo, feature, or symbol (default: repo)"`
 }
 
 type SyncStatusInput struct {
@@ -54,7 +72,7 @@ func (s *Server) Build() *mcp.Server {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_context",
-		Description: "Search indexed origin/main symbols and code chunks (FTS5 BM25 with exact-symbol boost). Prefer this before broad grep scans; check the [vecmesh] footer for any locally modified files before editing.",
+		Description: "Hybrid search (FTS5 BM25 + sqlite-vec RRF, with automatic FTS5 fallback) across indexed origin/main symbols, chunks, features, and verified agent notes. Prefer this before broad grep scans.",
 	}, s.handleSearchContext)
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -63,8 +81,18 @@ func (s *Server) Build() *mcp.Server {
 	}, s.handleTraceImpact)
 
 	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_feature",
+		Description: "Return synthesized module/feature documentation, entry files, recent commit history, and pinned agent notes for a domain or module.",
+	}, s.handleGetFeature)
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "save_finding",
+		Description: "Persist a verified non-obvious codebase discovery pinned to file content hashes in curated/notes.jsonl so future sessions inherit it and sync flags it needs_review if those files change.",
+	}, s.handleSaveFinding)
+
+	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "sync_status",
-		Description: "Check workspace repositories, indexed commit SHAs, file/symbol/chunk counts, sync job status, and local working-tree drift.",
+		Description: "Check workspace repositories, indexed commit SHAs, file/symbol/vector/feature/note counts, stale notes, sync job status, and local working-tree drift.",
 	}, s.handleSyncStatus)
 
 	return srv
@@ -92,6 +120,29 @@ func (s *Server) handleSearchContext(ctx context.Context, _ *mcp.CallToolRequest
 		limit = 10
 	}
 
+	// Best-effort query embedding for hybrid RRF; degrades silently to FTS5 if unconfigured or offline.
+	var (
+		queryVec    []float32
+		expectModel string
+		expectDims  int
+		embedNote   string
+	)
+	if mc, err := config.LoadMachineConfig(s.home); err == nil {
+		expectModel = mc.AI.EmbeddingModel
+		expectDims = mc.AI.EmbeddingDims
+		if emb, err := ai.NewEmbedder(mc.AI); err == nil && emb != nil {
+			qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			vecs, _, qErr := emb.Embed(qCtx, []string{in.Query}, ai.TaskQuery)
+			cancel()
+			if qErr == nil && len(vecs) == 1 {
+				queryVec = vecs[0]
+				expectDims = len(vecs[0])
+			} else if qErr != nil {
+				embedNote = "offline/embed error (fell back to FTS5)"
+			}
+		}
+	}
+
 	var b strings.Builder
 	var footers []string
 	totalHits := 0
@@ -102,7 +153,9 @@ func (s *Server) handleSearchContext(ctx context.Context, _ *mcp.CallToolRequest
 			fmt.Fprintf(&b, "### %s (not indexed yet — run `vecmesh sync`)\n\n", repo.Name)
 			continue
 		}
-		hits, searchErr := st.SearchFTS(ctx, in.Query, limit)
+		hits, meta, searchErr := st.SearchHybrid(ctx, in.Query, queryVec, expectModel, expectDims, limit)
+		feats, _ := st.FindFeatures(ctx, in.Query, 2)
+		notes, _ := st.FindAgentNotes(ctx, in.Query, 3)
 		sha, _ := st.GetMeta(ctx, "last_ast_sha")
 		st.Close()
 		if searchErr != nil {
@@ -110,10 +163,33 @@ func (s *Server) handleSearchContext(ctx context.Context, _ *mcp.CallToolRequest
 		}
 
 		footers = append(footers, formatDriftFooter(ctx, repo, sha))
-		if len(hits) == 0 {
+		if len(hits) == 0 && len(feats) == 0 && len(notes) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "### %s (%d hits)\n\n", repo.Name, len(hits))
+
+		modeLabel := meta.Mode
+		if meta.DegradedReason != "" {
+			modeLabel += " — " + meta.DegradedReason
+		} else if embedNote != "" {
+			modeLabel += " — " + embedNote
+		}
+		fmt.Fprintf(&b, "### %s (%d hits, mode: %s)\n\n", repo.Name, len(hits), modeLabel)
+
+		if len(feats) > 0 {
+			b.WriteString("**Matching Features:**\n")
+			for _, f := range feats {
+				fmt.Fprintf(&b, "- **%s** (`%s`): %s\n", f.Title, f.Domain, firstSentence(f.SummaryMD))
+			}
+			b.WriteString("\n")
+		}
+		if len(notes) > 0 {
+			b.WriteString("**Saved Findings:**\n")
+			for _, n := range notes {
+				fmt.Fprintf(&b, "- [%s] **%s**: %s\n", n.Status, n.Title, firstSentence(n.BodyMD))
+			}
+			b.WriteString("\n")
+		}
+
 		for _, h := range hits {
 			totalHits++
 			header := fmt.Sprintf("- `%s:%d-%d`", h.FilePath, h.StartLine, h.EndLine)
@@ -126,7 +202,7 @@ func (s *Server) handleSearchContext(ctx context.Context, _ *mcp.CallToolRequest
 		b.WriteString("\n")
 	}
 
-	if totalHits == 0 {
+	if totalHits == 0 && b.Len() == 0 {
 		fmt.Fprintf(&b, "No indexed matches for %q in workspace %q.\n", in.Query, ws.Name)
 	}
 	appendFooters(&b, footers)
@@ -192,6 +268,144 @@ func (s *Server) handleTraceImpact(ctx context.Context, _ *mcp.CallToolRequest, 
 	return textResult(b.String()), nil, nil
 }
 
+func (s *Server) handleGetFeature(ctx context.Context, _ *mcp.CallToolRequest, in GetFeatureInput) (*mcp.CallToolResult, any, error) {
+	ws, cwdRepo, err := config.ResolveWorkspace(s.home, s.workspace, s.cwd)
+	if err != nil {
+		return nil, nil, err
+	}
+	repos, err := selectRepos(ws, in.Repo, cwdRepo, true)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var b strings.Builder
+	var footers []string
+	foundAny := false
+
+	for _, repo := range repos {
+		st, err := store.OpenReadOnly(ctx, config.RepoDBPath(s.home, ws.Name, repo.Name))
+		if err != nil {
+			continue
+		}
+		feats, fErr := st.FindFeatures(ctx, in.NameOrDomain, 5)
+		commits, _ := st.RecentCommits(ctx, in.NameOrDomain, 5)
+		notes, _ := st.FindAgentNotes(ctx, in.NameOrDomain, 5)
+		sha, _ := st.GetMeta(ctx, "last_ast_sha")
+		st.Close()
+		if fErr != nil {
+			return nil, nil, fErr
+		}
+		footers = append(footers, formatDriftFooter(ctx, repo, sha))
+		if len(feats) == 0 && len(commits) == 0 && len(notes) == 0 {
+			continue
+		}
+		foundAny = true
+		fmt.Fprintf(&b, "## %s — Feature Context (`%s`)\n\n", repo.Name, in.NameOrDomain)
+
+		if len(feats) > 0 {
+			for _, f := range feats {
+				fmt.Fprintf(&b, "### %s (`%s` @ `%s`)\n%s\n", f.Title, f.Domain, shortOrNone(f.UpdatedSHA), strings.TrimSpace(f.SummaryMD))
+				if len(f.EntryFiles) > 0 {
+					fmt.Fprintf(&b, "\nEntry files: `%s`\n", strings.Join(f.EntryFiles, "`, `"))
+				}
+				b.WriteString("\n")
+			}
+		}
+		if len(commits) > 0 {
+			b.WriteString("### Recent Commits\n")
+			for _, c := range commits {
+				fmt.Fprintf(&b, "- `%s` **%s** (%s): %s\n", shortOrNone(c.SHA), c.Title, c.CommittedAt, strings.TrimSpace(c.ImpactSummaryMD))
+			}
+			b.WriteString("\n")
+		}
+		if len(notes) > 0 {
+			b.WriteString("### Pinned Agent Findings\n")
+			for _, n := range notes {
+				fmt.Fprintf(&b, "- [%s] **%s** (`%s`): %s\n", n.Status, n.Title, n.ID, strings.TrimSpace(n.BodyMD))
+			}
+			b.WriteString("\n")
+		}
+	}
+
+	if !foundAny {
+		fmt.Fprintf(&b, "No feature summaries, commits, or findings matched %q in workspace %q (run `vecmesh sync` with a configured summarizer or save findings via `save_finding`).\n", in.NameOrDomain, ws.Name)
+	}
+	appendFooters(&b, footers)
+	return textResult(b.String()), nil, nil
+}
+
+func (s *Server) handleSaveFinding(ctx context.Context, _ *mcp.CallToolRequest, in SaveFindingInput) (*mcp.CallToolResult, any, error) {
+	if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Body) == "" {
+		return nil, nil, fmt.Errorf("title and body are required")
+	}
+	ws, cwdRepo, err := config.ResolveWorkspace(s.home, s.workspace, s.cwd)
+	if err != nil {
+		return nil, nil, err
+	}
+	repos, err := selectRepos(ws, in.Repo, cwdRepo, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	repo := repos[0]
+
+	// Explicit write tool: open per-repo DB writable only for materializing this note (CONVENTIONS.md §2).
+	st, err := store.Open(ctx, config.RepoDBPath(s.home, ws.Name, repo.Name))
+	if err != nil {
+		return nil, nil, fmt.Errorf("open repo store %q: %w", repo.Name, err)
+	}
+	defer st.Close()
+
+	hashes, err := st.FileHashes(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	pinned := make([]curated.PinnedFile, 0, len(in.PinnedFiles))
+	for _, rawPath := range in.PinnedFiles {
+		p := filepath.ToSlash(strings.TrimPrefix(filepath.Clean(strings.TrimSpace(rawPath)), "./"))
+		if p == "" || p == "." || strings.HasPrefix(p, "..") {
+			continue
+		}
+		h := hashes[p]
+		if h == "" {
+			if data, err := os.ReadFile(filepath.Join(repo.Path, filepath.FromSlash(p))); err == nil {
+				h = extract.ContentHash(data)
+			}
+		}
+		pinned = append(pinned, curated.PinnedFile{Path: p, ContentHash: h})
+	}
+
+	scope := strings.TrimSpace(in.Scope)
+	if scope == "" {
+		scope = "repo"
+	}
+
+	note, err := curated.AppendNote(config.CuratedNotesPath(s.home, ws.Name), curated.Note{
+		Repo:        repo.Name,
+		Scope:       scope,
+		Title:       strings.TrimSpace(in.Title),
+		BodyMD:      strings.TrimSpace(in.Body),
+		PinnedFiles: pinned,
+		Status:      curated.StatusVerified,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := st.UpsertAgentNote(ctx, note); err != nil {
+		return nil, nil, err
+	}
+	sha, _ := st.GetMeta(ctx, "last_ast_sha")
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Saved finding `%s` (**%s**) in `%s` (status: `%s`, pinned files: %d).\n",
+		note.ID, note.Title, repo.Name, note.Status, len(note.PinnedFiles))
+	for _, pf := range note.PinnedFiles {
+		fmt.Fprintf(&b, "- `%s` (`%s`)\n", pf.Path, shortOrNone(pf.ContentHash))
+	}
+	appendFooters(&b, []string{formatDriftFooter(ctx, repo, sha)})
+	return textResult(b.String()), nil, nil
+}
+
 func (s *Server) handleSyncStatus(ctx context.Context, _ *mcp.CallToolRequest, in SyncStatusInput) (*mcp.CallToolResult, any, error) {
 	wsName := in.Workspace
 	if wsName == "" {
@@ -201,6 +415,7 @@ func (s *Server) handleSyncStatus(ctx context.Context, _ *mcp.CallToolRequest, i
 	if err != nil {
 		return nil, nil, err
 	}
+	mc, _ := config.LoadMachineConfig(s.home)
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Workspace `%s` (cloud sync: `%s`)\n\n", ws.Name, ws.Sync.Provider)
@@ -227,18 +442,23 @@ func (s *Server) handleSyncStatus(ctx context.Context, _ *mcp.CallToolRequest, i
 			fmt.Fprintf(&b, "- Status: error reading stats: %v\n\n", statsErr)
 			continue
 		}
-		fmt.Fprintf(&b, "- `last_ast_sha`: `%s`\n", shortOrNone(stats.LastASTSHA))
-		fmt.Fprintf(&b, "- `last_summary_sha`: `%s`\n", shortOrNone(stats.LastSummarySHA))
+		fmt.Fprintf(&b, "- `last_ast_sha`: `%s` | `last_summary_sha`: `%s`\n", shortOrNone(stats.LastASTSHA), shortOrNone(stats.LastSummarySHA))
 		fmt.Fprintf(&b, "- Indexed: %d files, %d symbols, %d edges (%d resolved), %d chunks\n",
 			stats.FileCount, stats.SymbolCount, stats.EdgeCount, stats.ResolvedEdges, stats.ChunkCount)
+		fmt.Fprintf(&b, "- Memory: %d features, %d commits, %d notes (%d `needs_review`)\n",
+			stats.FeatureCount, stats.CommitCount, stats.NoteCount, stats.StaleNoteCount)
+
 		vecStatus := "not initialized (FTS5-only)"
 		if stats.HasVecTable {
-			vecStatus = fmt.Sprintf("ready (%s dims=%s)", stats.EmbeddingModel, stats.EmbeddingDims)
+			vecStatus = fmt.Sprintf("%d/%d chunks (%s/%s dims=%s)", stats.VecCount, stats.ChunkCount, stats.EmbeddingProvider, stats.EmbeddingModel, stats.EmbeddingDims)
+			if stats.EmbeddingModel != "" && mc.AI.EmbeddingModel != "" && stats.EmbeddingModel != mc.AI.EmbeddingModel {
+				vecStatus += fmt.Sprintf(" — MISMATCH with config %s (run `vecmesh reembed`)", mc.AI.EmbeddingModel)
+			}
 		}
 		fmt.Fprintf(&b, "- Vector index: %s\n", vecStatus)
 		if len(jobs) > 0 {
 			j := jobs[0]
-			fmt.Fprintf(&b, "- Latest job: `%s` stage=%s status=%s updated=%s\n", j.JobID, j.Stage, j.Status, j.UpdatedAt)
+			fmt.Fprintf(&b, "- Latest job: `%s` stage=%s status=%s tokens=%d updated=%s\n", j.JobID, j.Stage, j.Status, j.TokensUsed, j.UpdatedAt)
 		}
 		b.WriteString("\n")
 		footers = append(footers, formatDriftFooter(ctx, repo, stats.LastASTSHA))
@@ -324,6 +544,14 @@ func truncateLines(s string, maxLines int) string {
 		return strings.Join(lines, "\n")
 	}
 	return strings.Join(lines[:maxLines], "\n") + fmt.Sprintf("\n// ... (%d more lines)", len(lines)-maxLines)
+}
+
+func firstSentence(s string) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
+	if len(s) > 160 {
+		return s[:160] + "..."
+	}
+	return s
 }
 
 func shortOrNone(sha string) string {

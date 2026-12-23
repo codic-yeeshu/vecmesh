@@ -64,3 +64,16 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
 * **Key files:** `internal/mcp/server.go`, `internal/mcp/server_test.go`
 * **Why / Notes / Gotchas:**
   * Splitting responsibilities across all 3 layers (routing in `Instructions`/tool descriptions, freshness action in the footer) works across all MCP clients with minimal token overhead and avoids banner blindness when clean.
+
+### 2026-12-23 — `milestone-2` — Two-Track Background Intelligence, Hybrid RRF & Self-Healing Notes
+* **Milestone:** Milestone 2
+* **What changed:**
+  * Built pluggable `Embedder` & `Summarizer` interfaces (`internal/ai`) for Gemini (`gemini-embedding-2` via `batchEmbedContents` with L2 normalization + `gemini-3.5-flash-lite` via `v1/interactions` `store: false`), OpenAI-compatible APIs, and local Ollama using Go stdlib `net/http` (zero new dependencies).
+  * Implemented append-only `curated/notes.jsonl` with deterministic `(id, updated_at, deleted)` compaction/merging (`internal/curated`) and automatic hash-staleness `needs_review` flagging during sync (`ReverifyNotes`).
+  * Upgraded SQLite to schema v2 (`features`, `commit_log`, `agent_notes`) with `chunks_vec` batch upsert/recreation (`RecreateVecTable`), Hybrid RRF (`SearchHybrid`) with graceful FTS5 fallback on model mismatch or offline mode, and non-invasive git history readers (`FirstParentCommits`, `CommitDiffSummary`).
+  * Added Track B Day-0 module summarizer + shallow recent commit window + ongoing commit walker with `>diff_jump_threshold` fallback, `daily_token_budget` pausing, `vecmesh reembed`, `vecmesh config`, detached `nice`-throttled `vecmesh sync --bg` / `worker`, and `get_feature` + `save_finding` MCP tools.
+* **Key files:** `internal/ai/{ai,gemini,openai,ollama,ai_test}.go`, `internal/curated/{notes,notes_test}.go`, `internal/store/{store,intel,intel_test}.go`, `internal/git/git.go`, `internal/sync/{sync,intel,worker,intel_test}.go`, `internal/mcp/{server,server_test}.go`, `cmd/vecmesh/main.go`
+* **Why / Notes / Gotchas:**
+  * Used stdlib `net/http` instead of 3 separate vendor AI SDKs to keep the binary lean (~21 MB) and tested providers via in-memory `http.RoundTripper` so tests run offline/socket-free.
+  * Used `syscall.Setpriority(PRIO_PROCESS, 0, 10)` inside `vecmesh worker` with `SysProcAttr{Setsid: true}` for zero-dependency detached `nice` throttling on macOS/Linux.
+  * `sqlite-vec` `vec0` rows are replaced via `DELETE` + `INSERT` inside a transaction for deterministic idempotency across `reembed` and resumed runs.

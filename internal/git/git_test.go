@@ -102,4 +102,13 @@ func TestNonInvasiveFetchStreamAndDrift(t *testing.T) {
 	if len(drift) != 1 || drift[0] != "main.go" {
 		t.Fatalf("expected drift [main.go], got %v", drift)
 	}
+
+	commits, err := FirstParentCommits(ctx, work, "", target.SHA, 10)
+	if err != nil || len(commits) != 1 || commits[0].Title != "init" {
+		t.Fatalf("FirstParentCommits: commits=%+v err=%v", commits, err)
+	}
+	changed, patch, err := CommitDiffSummary(ctx, work, target.SHA, 4096)
+	if err != nil || len(changed) == 0 || len(patch) == 0 {
+		t.Fatalf("CommitDiffSummary: changed=%v patchLen=%d err=%v", changed, len(patch), err)
+	}
 }

@@ -120,7 +120,35 @@ func TestMCPToolsEndToEndWithDriftFooter(t *testing.T) {
 		t.Fatalf("unexpected trace_impact output:\n%s", traceText)
 	}
 
-	// 3. sync_status
+	// 4. save_finding & get_feature
+	saveRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "save_finding",
+		Arguments: map[string]any{
+			"title":        "Stripe idempotency",
+			"body":         "ProcessPayment requires order_id as idempotency key.",
+			"pinned_files": []string{"pay.go"},
+			"scope":        "symbol",
+		},
+	})
+	if err != nil {
+		t.Fatalf("save_finding: %v", err)
+	}
+	if saveText := extractText(t, saveRes); !strings.Contains(saveText, "Stripe idempotency") || !strings.Contains(saveText, "verified") {
+		t.Fatalf("unexpected save_finding output:\n%s", saveText)
+	}
+
+	featRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_feature",
+		Arguments: map[string]any{"name_or_domain": "Stripe"},
+	})
+	if err != nil {
+		t.Fatalf("get_feature: %v", err)
+	}
+	if featText := extractText(t, featRes); !strings.Contains(featText, "Stripe idempotency") {
+		t.Fatalf("expected saved finding in get_feature, got:\n%s", featText)
+	}
+
+	// 5. sync_status
 	statusRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "sync_status",
 		Arguments: map[string]any{},
@@ -129,7 +157,7 @@ func TestMCPToolsEndToEndWithDriftFooter(t *testing.T) {
 		t.Fatalf("sync_status: %v", err)
 	}
 	statusText := extractText(t, statusRes)
-	if !strings.Contains(statusText, "2 files") || !strings.Contains(statusText, "cloud sync: `none`") {
+	if !strings.Contains(statusText, "2 files") || !strings.Contains(statusText, "1 notes") || !strings.Contains(statusText, "cloud sync: `none`") {
 		t.Fatalf("unexpected sync_status output:\n%s", statusText)
 	}
 }

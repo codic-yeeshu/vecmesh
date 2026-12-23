@@ -29,6 +29,7 @@ type Result struct {
 	FilesDeleted int
 	Symbols      int
 	Chunks       int
+	StaleNotes   int
 	Duration     time.Duration
 }
 
@@ -65,6 +66,7 @@ func SyncRepo(ctx context.Context, home, wsName string, repo config.RepoConfig, 
 	res.PrevSHA = prevSHA
 
 	if !opts.ForceFull && prevSHA == target.SHA {
+		res.StaleNotes, _ = ReverifyNotes(ctx, st, config.CuratedNotesPath(home, wsName), repo.Name)
 		res.Mode = "noop"
 		res.Duration = time.Since(started)
 		return res, nil
@@ -226,6 +228,12 @@ func SyncRepo(ctx context.Context, home, wsName string, repo config.RepoConfig, 
 	if err := st.SetMeta(ctx, "last_ast_sha", target.SHA); err != nil {
 		return failJob(err)
 	}
+
+	staleCount, err := ReverifyNotes(ctx, st, config.CuratedNotesPath(home, wsName), repo.Name)
+	if err != nil {
+		return failJob(err)
+	}
+	res.StaleNotes = staleCount
 
 	job.Status = "done"
 	job.LastError = ""

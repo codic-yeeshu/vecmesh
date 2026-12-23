@@ -27,6 +27,14 @@ type FileChange struct {
 	OldPath string // set on R/C
 }
 
+type CommitInfo struct {
+	SHA         string
+	ParentSHA   string
+	Author      string
+	CommittedAt string
+	Title       string
+}
+
 // ResolveTarget optionally fetches origin/<branch> without touching the working tree,
 // then resolves origin/<branch> (or local <branch> if no origin remote exists).
 func ResolveTarget(ctx context.Context, repoPath, branch string, fetch bool) (Target, error) {
@@ -269,6 +277,85 @@ func LocalDrift(ctx context.Context, repoPath, indexedSHA string) ([]string, err
 		}
 	}
 	return files, nil
+}
+
+// FirstParentCommits returns commits in chronological (oldest-first) order along the first-parent
+// chain. If fromSHA is empty, returns up to limit recent commits ending at toSHA.
+func FirstParentCommits(ctx context.Context, repoPath, fromSHA, toSHA string, limit int) ([]CommitInfo, error) {
+	revRange := toSHA
+	if fromSHA != "" {
+		if !CommitExists(ctx, repoPath, fromSHA) {
+			return nil, ErrCommitNotFound
+		}
+		revRange = fromSHA + ".." + toSHA
+	}
+	args := []string{"log", "--first-parent", "--reverse", "--format=%H%x1f%P%x1f%an%x1f%cI%x1f%s%x1e"}
+	if limit > 0 && fromSHA == "" {
+		// Combine -n <limit> on newest commits, then reverse in Go so we get the last N oldest-first.
+		args = []string{"log", "--first-parent", "-n", strconv.Itoa(limit), "--format=%H%x1f%P%x1f%an%x1f%cI%x1f%s%x1e", revRange}
+	} else {
+		args = append(args, revRange)
+	}
+
+	out, err := runGit(ctx, repoPath, args...)
+	if err != nil {
+		return nil, fmt.Errorf("git log %s: %w", revRange, err)
+	}
+	var commits []CommitInfo
+	for _, rec := range bytes.Split(out, []byte{0x1e}) {
+		rec = bytes.TrimSpace(rec)
+		if len(rec) == 0 {
+			continue
+		}
+		parts := strings.Split(string(rec), "\x1f")
+		if len(parts) < 5 {
+			continue
+		}
+		parent := ""
+		if parents := strings.Fields(parts[1]); len(parents) > 0 {
+			parent = parents[0]
+		}
+		commits = append(commits, CommitInfo{
+			SHA:         parts[0],
+			ParentSHA:   parent,
+			Author:      parts[2],
+			CommittedAt: parts[3],
+			Title:       parts[4],
+		})
+	}
+	// If we queried newest-first with -n, reverse into oldest-first chronological order.
+	if limit > 0 && fromSHA == "" {
+		for i, j := 0, len(commits)-1; i < j; i, j = i+1, j-1 {
+			commits[i], commits[j] = commits[j], commits[i]
+		}
+	}
+	return commits, nil
+}
+
+// CommitDiffSummary returns the changed file list and a bounded diff patch for a commit.
+func CommitDiffSummary(ctx context.Context, repoPath, sha string, maxBytes int) ([]string, string, error) {
+	if maxBytes <= 0 {
+		maxBytes = 12 * 1024
+	}
+	filesOut, err := runGit(ctx, repoPath, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha)
+	if err != nil {
+		return nil, "", fmt.Errorf("git diff-tree %s: %w", sha, err)
+	}
+	var files []string
+	for _, line := range strings.Split(strings.TrimSpace(string(filesOut)), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			files = append(files, line)
+		}
+	}
+
+	patchOut, err := runGit(ctx, repoPath, "show", "--stat", "--patch", "--format=", sha)
+	if err != nil {
+		return files, "", fmt.Errorf("git show %s: %w", sha, err)
+	}
+	if len(patchOut) > maxBytes {
+		patchOut = append(patchOut[:maxBytes], []byte("\n... [diff truncated]")...)
+	}
+	return files, string(patchOut), nil
 }
 
 func isBinary(data []byte) bool {
