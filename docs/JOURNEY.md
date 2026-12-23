@@ -77,3 +77,14 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
   * Used stdlib `net/http` instead of 3 separate vendor AI SDKs to keep the binary lean (~21 MB) and tested providers via in-memory `http.RoundTripper` so tests run offline/socket-free.
   * Used `syscall.Setpriority(PRIO_PROCESS, 0, 10)` inside `vecmesh worker` with `SysProcAttr{Setsid: true}` for zero-dependency detached `nice` throttling on macOS/Linux.
   * `sqlite-vec` `vec0` rows are replaced via `DELETE` + `INSERT` inside a transaction for deterministic idempotency across `reembed` and resumed runs.
+
+### 2026-12-23 — `m2-security-audit` — Security Hardening From Cloudflare Diff Review (11 Findings Fixed)
+* **Milestone:** Milestone 2 (Security Hardening)
+* **What changed:**
+  * Hardened `internal/git/git.go`: switched `FirstParentCommits` to NUL (`%x00`) delimiters, enforced strict 40-char hex `IsValidSHA` validation + branch flag checks, applied `IsSecretPath` + `.vecmeshignore` filtering and `--` path separation in `CommitDiffSummary`, and streamed `git show` through `io.LimitReader` instead of buffering unbounded patches in RAM.
+  * Hardened `internal/ai/ai.go`: disabled HTTP redirect following (`http.ErrUseLastResponse`) to block cross-origin `x-goog-api-key` leakage and redirect SSRF.
+  * Hardened `internal/mcp/server.go` & `internal/curated/notes.go`: confined `save_finding` disk hashing with Go stdlib `os.OpenRoot` + `Lstat` regular-file & `MaxFileBytes` checks, rejected `.env`/secret/absolute paths, enforced JSONL record/body/title/scope bounds, stamped unpinned/unhashed notes as `needs_review`, gated MCP query embeddings on `HasVecTable` + query length cap + `daily_token_budget`, and framed summaries/findings as untrusted reference data.
+  * Hardened `internal/sync/{intel,worker}.go`, `internal/store/intel.go`, `internal/config/config.go`, `cmd/vecmesh/main.go`: switched to unique per-run `sync_jobs` IDs + fail-closed `TokensUsedToday`, removed duplicate `CommitDiffSummary` call, wrapped LLM prompts in `<untrusted_repo_data>`, capped stored summaries, validated `--repo` before spawning workers, and locked local workspace/log/notes permissions to `0700`/`0600`.
+* **Key files:** `internal/git/git.go`, `internal/ai/ai.go`, `internal/curated/notes.go`, `internal/store/intel.go`, `internal/sync/{intel,worker}.go`, `internal/mcp/server.go`, `internal/config/config.go`, `cmd/vecmesh/main.go`
+* **Why / Notes / Gotchas:**
+  * Run with Cloudflare's `security-audit` skill (`diff-review/build-packet.cjs` + independent reviewer + `gate.cjs`). Biggest catch: ASCII `0x1e`/`0x1f` delimiters in `git log` can be spoofed by hostile commit subjects to inject `--output=...` flags into `git show`/`diff-tree`; NUL (`%x00`) + 40-char hex validation eliminates it completely.

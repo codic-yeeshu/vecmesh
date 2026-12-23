@@ -120,7 +120,27 @@ func TestMCPToolsEndToEndWithDriftFooter(t *testing.T) {
 		t.Fatalf("unexpected trace_impact output:\n%s", traceText)
 	}
 
-	// 4. save_finding & get_feature
+	// 4. save_finding security checks (reject secret/.env, reject absolute paths, unpinned -> needs_review) & get_feature
+	if res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "save_finding",
+		Arguments: map[string]any{"title": "Secret", "body": "Probe", "pinned_files": []string{".env"}},
+	}); err == nil && !res.IsError {
+		t.Fatalf("expected save_finding to reject .env secret file, got %+v", res)
+	}
+	if res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "save_finding",
+		Arguments: map[string]any{"title": "Abs", "body": "Probe", "pinned_files": []string{"/etc/passwd"}},
+	}); err == nil && !res.IsError {
+		t.Fatalf("expected save_finding to reject absolute path, got %+v", res)
+	}
+	unpinnedRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "save_finding",
+		Arguments: map[string]any{"title": "Unpinned", "body": "Needs check", "pinned_files": []string{}},
+	})
+	if err != nil || !strings.Contains(extractText(t, unpinnedRes), "needs_review") {
+		t.Fatalf("expected unpinned finding to be needs_review, got res=%+v err=%v", unpinnedRes, err)
+	}
+
 	saveRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "save_finding",
 		Arguments: map[string]any{
@@ -157,7 +177,7 @@ func TestMCPToolsEndToEndWithDriftFooter(t *testing.T) {
 		t.Fatalf("sync_status: %v", err)
 	}
 	statusText := extractText(t, statusRes)
-	if !strings.Contains(statusText, "2 files") || !strings.Contains(statusText, "1 notes") || !strings.Contains(statusText, "cloud sync: `none`") {
+	if !strings.Contains(statusText, "2 files") || !strings.Contains(statusText, "2 notes") || !strings.Contains(statusText, "cloud sync: `none`") {
 		t.Fatalf("unexpected sync_status output:\n%s", statusText)
 	}
 }

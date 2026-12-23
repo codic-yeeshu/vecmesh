@@ -1,7 +1,9 @@
 package curated
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +66,17 @@ func TestAppendLoadAndDeterministicMerge(t *testing.T) {
 	merged := MergeNotes(active, remote)
 	if len(merged) != 2 || merged[0].ID != "note_1" || merged[0].Status != StatusNeedsReview || merged[1].ID != "note_2" {
 		t.Fatalf("unexpected merged notes: %+v", merged)
+	}
+
+	// Verify 0600 permissions and payload/scope validation bounds.
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions on notes.jsonl, got %v (err=%v)", info.Mode().Perm(), err)
+	}
+	if _, err := AppendNote(path, Note{Title: "too big", BodyMD: strings.Repeat("x", MaxBodyBytes+1)}); err == nil {
+		t.Fatal("expected error for oversized body_md")
+	}
+	if _, err := AppendNote(path, Note{Title: "bad scope", BodyMD: "ok", Scope: "admin"}); err == nil {
+		t.Fatal("expected error for invalid scope")
 	}
 }

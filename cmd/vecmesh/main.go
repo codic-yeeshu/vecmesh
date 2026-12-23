@@ -142,6 +142,11 @@ func cmdSync(ctx context.Context, home string, args []string) error {
 	}
 
 	if *bg {
+		if *repoFilter != "" {
+			if _, ok := ws.FindRepo(*repoFilter); !ok {
+				return fmt.Errorf("repo %q not found in workspace %q", *repoFilter, ws.Name)
+			}
+		}
 		exe, err := os.Executable()
 		if err != nil {
 			return fmt.Errorf("resolve executable: %w", err)

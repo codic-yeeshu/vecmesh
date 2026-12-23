@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -107,8 +108,12 @@ func TestNonInvasiveFetchStreamAndDrift(t *testing.T) {
 	if err != nil || len(commits) != 1 || commits[0].Title != "init" {
 		t.Fatalf("FirstParentCommits: commits=%+v err=%v", commits, err)
 	}
-	changed, patch, err := CommitDiffSummary(ctx, work, target.SHA, 4096)
-	if err != nil || len(changed) == 0 || len(patch) == 0 {
-		t.Fatalf("CommitDiffSummary: changed=%v patchLen=%d err=%v", changed, len(patch), err)
+	// CommitDiffSummary must exclude .env secrets and reject option-like SHA values.
+	changed, patch, err := CommitDiffSummary(ctx, work, target.SHA, filter, 4096)
+	if err != nil || len(changed) != 1 || changed[0] != "main.go" || strings.Contains(patch, "SECRET=123") {
+		t.Fatalf("CommitDiffSummary leaked secret or wrong files: changed=%v patch=%q err=%v", changed, patch, err)
+	}
+	if _, _, err := CommitDiffSummary(ctx, work, "--output=/tmp/pwn", filter, 4096); err == nil {
+		t.Fatal("expected CommitDiffSummary to reject non-hex option-like SHA")
 	}
 }

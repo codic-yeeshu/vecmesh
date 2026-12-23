@@ -18,6 +18,11 @@ const (
 	StatusVerified    = "verified"
 	StatusNeedsReview = "needs_review"
 	StatusObsolete    = "obsolete"
+
+	MaxTitleBytes  = 256
+	MaxBodyBytes   = 64 * 1024
+	MaxPinnedFiles = 64
+	MaxRecordBytes = 256 * 1024
 )
 
 type PinnedFile struct {
@@ -44,16 +49,31 @@ func NewNoteID() string {
 	return "note_" + hex.EncodeToString(b[:])
 }
 
-// AppendNote appends a single JSONL record to notes.jsonl (creating parent dirs as needed).
+// AppendNote validates bounds and appends a single JSONL record to notes.jsonl (owner-only 0600).
 func AppendNote(path string, n Note) (Note, error) {
-	if strings.TrimSpace(n.Title) == "" || strings.TrimSpace(n.BodyMD) == "" {
+	n.Title = strings.TrimSpace(n.Title)
+	n.BodyMD = strings.TrimSpace(n.BodyMD)
+	if n.Title == "" || n.BodyMD == "" {
 		return n, errors.New("note title and body_md are required")
+	}
+	if len(n.Title) > MaxTitleBytes {
+		return n, fmt.Errorf("note title exceeds %d bytes", MaxTitleBytes)
+	}
+	if len(n.BodyMD) > MaxBodyBytes {
+		return n, fmt.Errorf("note body_md exceeds %d bytes", MaxBodyBytes)
+	}
+	if len(n.PinnedFiles) > MaxPinnedFiles {
+		return n, fmt.Errorf("note pinned_files exceeds %d entries", MaxPinnedFiles)
 	}
 	if n.ID == "" {
 		n.ID = NewNoteID()
 	}
-	if n.Scope == "" {
+	switch n.Scope {
+	case "":
 		n.Scope = "repo"
+	case "repo", "feature", "symbol":
+	default:
+		return n, fmt.Errorf("invalid note scope %q (must be repo, feature, or symbol)", n.Scope)
 	}
 	if n.Status == "" {
 		n.Status = StatusVerified
@@ -62,14 +82,17 @@ func AppendNote(path string, n Note) (Note, error) {
 		n.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return n, fmt.Errorf("create curated dir: %w", err)
 	}
 	line, err := json.Marshal(n)
 	if err != nil {
 		return n, fmt.Errorf("marshal note: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if len(line) > MaxRecordBytes {
+		return n, fmt.Errorf("serialized note exceeds %d bytes", MaxRecordBytes)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return n, fmt.Errorf("open %s: %w", path, err)
 	}

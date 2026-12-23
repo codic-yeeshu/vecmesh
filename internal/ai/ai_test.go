@@ -140,4 +140,10 @@ func TestOpenAIAndOllamaProviders(t *testing.T) {
 	if txt, tok, err := ls.Summarize(ctx, "sys", "usr"); err != nil || txt != "Ollama summary" || tok != 12 {
 		t.Fatalf("Ollama Summarize: txt=%q tok=%d err=%v", txt, tok, err)
 	}
+
+	// Verify defaultHTTPClient never follows HTTP redirects (prevents x-goog-api-key leak).
+	c := defaultHTTPClient()
+	if err := c.CheckRedirect(nil, nil); err != http.ErrUseLastResponse {
+		t.Fatalf("expected CheckRedirect to return ErrUseLastResponse, got %v", err)
+	}
 }

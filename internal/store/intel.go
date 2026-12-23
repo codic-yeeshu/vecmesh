@@ -558,10 +558,13 @@ func (s *Store) FindAgentNotes(ctx context.Context, query string, limit int) ([]
 }
 
 // TokensUsedToday sums sync_jobs.tokens_used updated on the current UTC date.
-func (s *Store) TokensUsedToday(ctx context.Context) int {
+// Returns an error on query failure so callers fail closed on daily_token_budget checks.
+func (s *Store) TokensUsedToday(ctx context.Context) (int, error) {
 	todayPrefix := time.Now().UTC().Format("2006-01-02") + "%"
 	var total int
-	_ = s.db.QueryRowContext(ctx,
-		`SELECT COALESCE(SUM(tokens_used), 0) FROM sync_jobs WHERE updated_at LIKE ?`, todayPrefix).Scan(&total)
-	return total
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(tokens_used), 0) FROM sync_jobs WHERE updated_at LIKE ?`, todayPrefix).Scan(&total); err != nil {
+		return 0, fmt.Errorf("query daily token usage: %w", err)
+	}
+	return total, nil
 }

@@ -41,10 +41,13 @@ func ResolveTarget(ctx context.Context, repoPath, branch string, fetch bool) (Ta
 	if branch == "" {
 		branch = "main"
 	}
+	if strings.HasPrefix(branch, "-") || strings.ContainsAny(branch, "\x00\n\r") {
+		return Target{}, fmt.Errorf("invalid branch name %q", branch)
+	}
 	hasOrigin := refExists(ctx, repoPath, "refs/remotes/origin/"+branch) || hasRemote(ctx, repoPath, "origin")
 
 	if fetch && hasOrigin {
-		if _, err := runGit(ctx, repoPath, "fetch", "--quiet", "origin", branch); err != nil {
+		if _, err := runGit(ctx, repoPath, "fetch", "--quiet", "origin", "--", branch); err != nil {
 			return Target{}, fmt.Errorf("git fetch origin %s: %w", branch, err)
 		}
 	}
@@ -279,48 +282,63 @@ func LocalDrift(ctx context.Context, repoPath, indexedSHA string) ([]string, err
 	return files, nil
 }
 
+// IsValidSHA checks that s is a 40-character hexadecimal git commit hash (blocks CLI option injection).
+func IsValidSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 // FirstParentCommits returns commits in chronological (oldest-first) order along the first-parent
 // chain. If fromSHA is empty, returns up to limit recent commits ending at toSHA.
 func FirstParentCommits(ctx context.Context, repoPath, fromSHA, toSHA string, limit int) ([]CommitInfo, error) {
+	if !IsValidSHA(toSHA) {
+		return nil, fmt.Errorf("invalid target commit SHA %q", toSHA)
+	}
 	revRange := toSHA
 	if fromSHA != "" {
-		if !CommitExists(ctx, repoPath, fromSHA) {
+		if !IsValidSHA(fromSHA) || !CommitExists(ctx, repoPath, fromSHA) {
 			return nil, ErrCommitNotFound
 		}
 		revRange = fromSHA + ".." + toSHA
 	}
-	args := []string{"log", "--first-parent", "--reverse", "--format=%H%x1f%P%x1f%an%x1f%cI%x1f%s%x1e"}
+	// Use NUL (%x00) delimiters exclusively — git commit headers/messages cannot contain NUL bytes.
+	const logFmt = "--format=%H%x00%P%x00%an%x00%cI%x00%s%x00"
+	var args []string
 	if limit > 0 && fromSHA == "" {
-		// Combine -n <limit> on newest commits, then reverse in Go so we get the last N oldest-first.
-		args = []string{"log", "--first-parent", "-n", strconv.Itoa(limit), "--format=%H%x1f%P%x1f%an%x1f%cI%x1f%s%x1e", revRange}
+		args = []string{"log", "--first-parent", "-n", strconv.Itoa(limit), logFmt, revRange, "--"}
 	} else {
-		args = append(args, revRange)
+		args = []string{"log", "--first-parent", "--reverse", logFmt, revRange, "--"}
 	}
 
 	out, err := runGit(ctx, repoPath, args...)
 	if err != nil {
 		return nil, fmt.Errorf("git log %s: %w", revRange, err)
 	}
+	fields := bytes.Split(out, []byte{0})
 	var commits []CommitInfo
-	for _, rec := range bytes.Split(out, []byte{0x1e}) {
-		rec = bytes.TrimSpace(rec)
-		if len(rec) == 0 {
-			continue
-		}
-		parts := strings.Split(string(rec), "\x1f")
-		if len(parts) < 5 {
+	for i := 0; i+4 < len(fields); i += 5 {
+		sha := strings.TrimSpace(string(fields[i]))
+		if !IsValidSHA(sha) {
 			continue
 		}
 		parent := ""
-		if parents := strings.Fields(parts[1]); len(parents) > 0 {
+		if parents := strings.Fields(string(fields[i+1])); len(parents) > 0 && IsValidSHA(parents[0]) {
 			parent = parents[0]
 		}
 		commits = append(commits, CommitInfo{
-			SHA:         parts[0],
+			SHA:         sha,
 			ParentSHA:   parent,
-			Author:      parts[2],
-			CommittedAt: parts[3],
-			Title:       parts[4],
+			Author:      strings.TrimSpace(string(fields[i+2])),
+			CommittedAt: strings.TrimSpace(string(fields[i+3])),
+			Title:       strings.TrimSpace(string(fields[i+4])),
 		})
 	}
 	// If we queried newest-first with -n, reverse into oldest-first chronological order.
@@ -332,30 +350,63 @@ func FirstParentCommits(ctx context.Context, repoPath, fromSHA, toSHA string, li
 	return commits, nil
 }
 
-// CommitDiffSummary returns the changed file list and a bounded diff patch for a commit.
-func CommitDiffSummary(ctx context.Context, repoPath, sha string, maxBytes int) ([]string, string, error) {
+// CommitDiffSummary returns non-secret changed files and a streaming-bounded diff patch for sha.
+// Secret paths (IsSecretPath) and paths excluded by filter are never included in the diff patch.
+func CommitDiffSummary(ctx context.Context, repoPath, sha string, filter *IgnoreFilter, maxBytes int) ([]string, string, error) {
+	if !IsValidSHA(sha) {
+		return nil, "", fmt.Errorf("invalid commit SHA %q", sha)
+	}
 	if maxBytes <= 0 {
 		maxBytes = 12 * 1024
 	}
-	filesOut, err := runGit(ctx, repoPath, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha)
+	filesOut, err := runGit(ctx, repoPath, "diff-tree", "-z", "--no-commit-id", "--name-only", "-r", "--root", sha)
 	if err != nil {
 		return nil, "", fmt.Errorf("git diff-tree %s: %w", sha, err)
 	}
-	var files []string
-	for _, line := range strings.Split(strings.TrimSpace(string(filesOut)), "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			files = append(files, line)
+	var allowed []string
+	for _, entry := range bytes.Split(filesOut, []byte{0}) {
+		p := strings.TrimSpace(string(entry))
+		if p == "" || IsSecretPath(p) {
+			continue
 		}
+		if filter != nil && filter.ShouldIgnore(p) {
+			continue
+		}
+		allowed = append(allowed, p)
+	}
+	if len(allowed) == 0 {
+		return nil, "", nil
 	}
 
-	patchOut, err := runGit(ctx, repoPath, "show", "--stat", "--patch", "--format=", sha)
+	args := append([]string{"-C", repoPath, "show", "--stat", "--patch", "--format=", sha, "--"}, allowed...)
+	cmd := exec.CommandContext(ctx, "git", args...)
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return files, "", fmt.Errorf("git show %s: %w", sha, err)
+		return allowed, "", fmt.Errorf("git show stdout pipe: %w", err)
 	}
-	if len(patchOut) > maxBytes {
-		patchOut = append(patchOut[:maxBytes], []byte("\n... [diff truncated]")...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return allowed, "", fmt.Errorf("start git show %s: %w", sha, err)
 	}
-	return files, string(patchOut), nil
+
+	patchOut, readErr := io.ReadAll(io.LimitReader(stdout, int64(maxBytes)+1))
+	truncated := len(patchOut) > maxBytes
+	if truncated {
+		patchOut = patchOut[:maxBytes]
+		_ = cmd.Process.Kill()
+	}
+	waitErr := cmd.Wait()
+	if readErr != nil {
+		return allowed, "", fmt.Errorf("read git show %s: %w", sha, readErr)
+	}
+	if waitErr != nil && !truncated {
+		return allowed, "", fmt.Errorf("git show %s: %w (%s)", sha, waitErr, strings.TrimSpace(stderr.String()))
+	}
+	if truncated {
+		patchOut = append(patchOut, []byte("\n... [diff truncated]")...)
+	}
+	return allowed, string(patchOut), nil
 }
 
 func isBinary(data []byte) bool {

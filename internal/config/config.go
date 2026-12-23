@@ -209,7 +209,7 @@ func InitWorkspace(home, name string) (WorkspaceConfig, error) {
 
 	wsDir := WorkspaceDir(home, name)
 	for _, sub := range []string{"data", "curated"} {
-		if err := os.MkdirAll(filepath.Join(wsDir, sub), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(wsDir, sub), 0o700); err != nil {
 			return WorkspaceConfig{}, fmt.Errorf("create workspace dir: %w", err)
 		}
 	}
@@ -257,7 +257,7 @@ func SaveWorkspace(home string, ws WorkspaceConfig) error {
 	if err := ValidateSlug("workspace name", ws.Name); err != nil {
 		return err
 	}
-	return writeYAMLAtomic(WorkspaceConfigPath(home, ws.Name), ws, 0o644)
+	return writeYAMLAtomic(WorkspaceConfigPath(home, ws.Name), ws, 0o600)
 }
 
 func ListWorkspaces(home string) ([]string, error) {
@@ -411,7 +411,7 @@ func matchRepoForDir(ws WorkspaceConfig, cwd string) string {
 
 func writeYAMLAtomic(path string, v any, perm os.FileMode) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create dir %s: %w", dir, err)
 	}
 	data, err := yaml.Marshal(v)

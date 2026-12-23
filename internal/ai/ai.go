@@ -114,7 +114,13 @@ func NewSummarizer(cfg config.AIConfig) (Summarizer, error) {
 }
 
 func defaultHTTPClient() *http.Client {
-	return &http.Client{Timeout: 60 * time.Second}
+	return &http.Client{
+		Timeout: 60 * time.Second,
+		// Never follow redirects on authenticated JSON API calls (prevents cross-origin API key leaks & redirect SSRF).
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func postJSON(ctx context.Context, client *http.Client, endpoint string, headers map[string]string, reqBody, respBody any) error {
