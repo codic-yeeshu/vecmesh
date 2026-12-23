@@ -66,14 +66,22 @@ type IgnoreFilter struct {
 	patterns []string
 }
 
+const (
+	maxIgnorePatterns     = 512
+	maxIgnorePatternBytes = 512
+)
+
 func NewIgnoreFilter(vecmeshignore []byte) *IgnoreFilter {
 	f := &IgnoreFilter{}
 	for _, line := range strings.Split(string(vecmeshignore), "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" || strings.HasPrefix(line, "#") || len(line) > maxIgnorePatternBytes {
 			continue
 		}
 		f.patterns = append(f.patterns, strings.TrimPrefix(line, "/"))
+		if len(f.patterns) >= maxIgnorePatterns {
+			break
+		}
 	}
 	return f
 }

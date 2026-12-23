@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -108,7 +109,7 @@ func (s *Store) SearchFTS(ctx context.Context, rawQuery string, limit int) ([]Se
 }
 
 // TraceImpact finds matching symbols (by symbol name, qualified name, or file path)
-// and traverses incoming callers and outgoing callees up to maxDepth hops via recursive SQL CTEs.
+// and traverses incoming callers and outgoing callees up to maxDepth hops via bounded BFS.
 func (s *Store) TraceImpact(ctx context.Context, target string, maxDepth int) (ImpactResult, error) {
 	if maxDepth <= 0 {
 		maxDepth = 2
@@ -117,8 +118,11 @@ func (s *Store) TraceImpact(ctx context.Context, target string, maxDepth int) (I
 		maxDepth = 5
 	}
 
+	qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
 	var res ImpactResult
-	targets, err := s.findTargetSymbols(ctx, target)
+	targets, err := s.findTargetSymbols(qCtx, target)
 	if err != nil {
 		return res, err
 	}
@@ -127,69 +131,18 @@ func (s *Store) TraceImpact(ctx context.Context, target string, maxDepth int) (I
 		return res, nil
 	}
 
-	placeholders := make([]string, len(targets))
-	args := make([]any, len(targets)+1)
+	targetIDs := make([]int64, len(targets))
 	for i, t := range targets {
-		placeholders[i] = "?"
-		args[i] = t.ID
+		targetIDs[i] = t.ID
 	}
-	inClause := strings.Join(placeholders, ",")
-	args[len(targets)] = maxDepth
 
-	// Incoming callers (blast radius: who calls/renders/implements these targets).
-	callerSQL := fmt.Sprintf(`
-		WITH RECURSIVE upstream(sym_id, edge_type, call_file, call_line, depth, visited) AS (
-			SELECT e.src_symbol_id, e.edge_type, e.file_path, e.line, 1,
-			       ',' || e.dst_symbol_id || ',' || e.src_symbol_id || ','
-			FROM edges e
-			WHERE e.dst_symbol_id IN (%s)
-			UNION ALL
-			SELECT e.src_symbol_id, e.edge_type, e.file_path, e.line, u.depth + 1,
-			       u.visited || e.src_symbol_id || ','
-			FROM edges e
-			JOIN upstream u ON e.dst_symbol_id = u.sym_id
-			WHERE u.depth < ?
-			  AND instr(u.visited, ',' || e.src_symbol_id || ',') = 0
-		)
-		SELECT DISTINCT s.id, s.name, s.qualified, s.kind, s.file_path, s.start_line, s.end_line,
-		       u.edge_type, u.call_line, MIN(u.depth) AS min_depth
-		FROM upstream u
-		JOIN symbols s ON s.id = u.sym_id
-		GROUP BY s.id, u.edge_type, u.call_line
-		ORDER BY min_depth ASC, s.file_path ASC, u.call_line ASC
-		LIMIT 100`, inClause)
-
-	callers, err := scanImpactNodes(ctx, s.db, callerSQL, args...)
+	callers, err := bfsImpact(qCtx, s.db, targetIDs, maxDepth, true)
 	if err != nil {
 		return res, fmt.Errorf("trace callers for %q: %w", target, err)
 	}
 	res.Callers = callers
 
-	// Outgoing callees (dependencies: what these targets call/render/implement).
-	calleeSQL := fmt.Sprintf(`
-		WITH RECURSIVE downstream(sym_id, edge_type, call_line, depth, visited) AS (
-			SELECT e.dst_symbol_id, e.edge_type, e.line, 1,
-			       ',' || e.src_symbol_id || ',' || e.dst_symbol_id || ','
-			FROM edges e
-			WHERE e.src_symbol_id IN (%s) AND e.dst_symbol_id IS NOT NULL
-			UNION ALL
-			SELECT e.dst_symbol_id, e.edge_type, e.line, d.depth + 1,
-			       d.visited || e.dst_symbol_id || ','
-			FROM edges e
-			JOIN downstream d ON e.src_symbol_id = d.sym_id
-			WHERE d.depth < ?
-			  AND e.dst_symbol_id IS NOT NULL
-			  AND instr(d.visited, ',' || e.dst_symbol_id || ',') = 0
-		)
-		SELECT s.id, s.name, s.qualified, s.kind, s.file_path, s.start_line, s.end_line,
-		       d.edge_type, MIN(d.call_line) AS first_call_line, MIN(d.depth) AS min_depth
-		FROM downstream d
-		JOIN symbols s ON s.id = d.sym_id
-		GROUP BY s.id, d.edge_type
-		ORDER BY min_depth ASC, s.file_path ASC, s.start_line ASC
-		LIMIT 100`, inClause)
-
-	callees, err := scanImpactNodes(ctx, s.db, calleeSQL, args...)
+	callees, err := bfsImpact(qCtx, s.db, targetIDs, maxDepth, false)
 	if err != nil {
 		return res, fmt.Errorf("trace callees for %q: %w", target, err)
 	}
@@ -198,16 +151,116 @@ func (s *Store) TraceImpact(ctx context.Context, target string, maxDepth int) (I
 	return res, nil
 }
 
+// bfsImpact performs level-by-level BFS with a visited-node set and hard result cap (100),
+// preventing exponential path blowup on dense or repeated-edge call graphs.
+func bfsImpact(ctx context.Context, db *sql.DB, seedIDs []int64, maxDepth int, incoming bool) ([]ImpactNode, error) {
+	const maxNodes = 100
+	visited := make(map[int64]bool, len(seedIDs))
+	frontier := make([]int64, 0, len(seedIDs))
+	for _, id := range seedIDs {
+		if !visited[id] {
+			visited[id] = true
+			frontier = append(frontier, id)
+		}
+	}
+
+	type nodeEdgeKey struct {
+		symID    int64
+		edgeType string
+	}
+	seenResult := make(map[nodeEdgeKey]bool)
+	var out []ImpactNode
+
+	for depth := 1; depth <= maxDepth && len(frontier) > 0 && len(out) < maxNodes; depth++ {
+		placeholders := make([]string, len(frontier))
+		args := make([]any, len(frontier)+1)
+		for i, id := range frontier {
+			placeholders[i] = "?"
+			args[i] = id
+		}
+		inClause := strings.Join(placeholders, ",")
+		remaining := maxNodes - len(out)
+		args[len(frontier)] = remaining + len(visited)
+
+		var q string
+		if incoming {
+			q = fmt.Sprintf(`
+				SELECT s.id, s.name, s.qualified, s.kind, s.file_path, s.start_line, s.end_line,
+				       e.edge_type, MIN(e.line) AS call_line
+				FROM edges e
+				JOIN symbols s ON s.id = e.src_symbol_id
+				WHERE e.dst_symbol_id IN (%s)
+				GROUP BY s.id, e.edge_type
+				ORDER BY s.file_path ASC, call_line ASC
+				LIMIT ?`, inClause)
+		} else {
+			q = fmt.Sprintf(`
+				SELECT s.id, s.name, s.qualified, s.kind, s.file_path, s.start_line, s.end_line,
+				       e.edge_type, MIN(e.line) AS call_line
+				FROM edges e
+				JOIN symbols s ON s.id = e.dst_symbol_id
+				WHERE e.src_symbol_id IN (%s) AND e.dst_symbol_id IS NOT NULL
+				GROUP BY s.id, e.edge_type
+				ORDER BY s.file_path ASC, s.start_line ASC
+				LIMIT ?`, inClause)
+		}
+
+		rows, err := db.QueryContext(ctx, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		var nextFrontier []int64
+		for rows.Next() {
+			var n ImpactNode
+			if err := rows.Scan(
+				&n.SymbolID, &n.Name, &n.Qualified, &n.Kind, &n.FilePath,
+				&n.StartLine, &n.EndLine, &n.EdgeType, &n.CallLine,
+			); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			n.Depth = depth
+			if visited[n.SymbolID] {
+				continue
+			}
+			key := nodeEdgeKey{symID: n.SymbolID, edgeType: n.EdgeType}
+			if !seenResult[key] {
+				seenResult[key] = true
+				out = append(out, n)
+				if len(out) >= maxNodes {
+					break
+				}
+			}
+			nextFrontier = append(nextFrontier, n.SymbolID)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+
+		dedupNext := nextFrontier[:0]
+		for _, id := range nextFrontier {
+			if !visited[id] {
+				visited[id] = true
+				dedupNext = append(dedupNext, id)
+			}
+		}
+		frontier = dedupNext
+	}
+	return out, nil
+}
+
 func (s *Store) findTargetSymbols(ctx context.Context, target string) ([]SymbolRecord, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
 		return nil, nil
 	}
 
-	// 1. Exact file_path match (returns all symbols declared in that file).
+	// 1. Exact file_path match (capped to avoid SQLITE_MAX_VARIABLE_NUMBER overflow).
 	syms, err := querySymbols(ctx, s.db,
 		`SELECT id, file_path, name, qualified, kind, signature, start_line, end_line, exported
-		 FROM symbols WHERE file_path = ? ORDER BY start_line ASC`, target)
+		 FROM symbols WHERE file_path = ? ORDER BY start_line ASC LIMIT 50`, target)
 	if err != nil || len(syms) > 0 {
 		return syms, err
 	}
@@ -244,24 +297,6 @@ func querySymbols(ctx context.Context, db *sql.DB, q string, args ...any) ([]Sym
 		}
 		r.Exported = exp != 0
 		out = append(out, r)
-	}
-	return out, rows.Err()
-}
-
-func scanImpactNodes(ctx context.Context, db *sql.DB, q string, args ...any) ([]ImpactNode, error) {
-	rows, err := db.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []ImpactNode
-	for rows.Next() {
-		var n ImpactNode
-		if err := rows.Scan(&n.SymbolID, &n.Name, &n.Qualified, &n.Kind, &n.FilePath,
-			&n.StartLine, &n.EndLine, &n.EdgeType, &n.CallLine, &n.Depth); err != nil {
-			return nil, err
-		}
-		out = append(out, n)
 	}
 	return out, rows.Err()
 }

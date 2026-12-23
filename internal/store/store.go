@@ -182,9 +182,15 @@ CREATE TABLE IF NOT EXISTS sync_jobs (
 
 // Open opens (or creates) a writable per-repo SQLite store and runs schema migrations.
 func Open(ctx context.Context, dbPath string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("create db dir: %w", err)
 	}
+	// Pre-create DB file with owner-only permissions (0600) so indexed source is never world-readable.
+	if f, err := os.OpenFile(dbPath, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+		_ = f.Close()
+	}
+	_ = os.Chmod(dbPath, 0o600)
+
 	dsn := sqliteDSN(dbPath, false)
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
@@ -205,6 +211,9 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("init schema v2 in %s: %w", dbPath, err)
 	}
+	_ = os.Chmod(dbPath, 0o600)
+	_ = os.Chmod(dbPath+"-wal", 0o600)
+	_ = os.Chmod(dbPath+"-shm", 0o600)
 
 	s := &Store{db: db, path: dbPath}
 	if err := s.SetMeta(ctx, "schema_version", SchemaVersion); err != nil {

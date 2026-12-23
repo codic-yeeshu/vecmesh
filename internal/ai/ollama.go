@@ -98,8 +98,11 @@ func (o *OllamaSummarizer) Summarize(ctx context.Context, systemPrompt, userProm
 		return "", 0, fmt.Errorf("ollama summarize (%s): %w", o.model, err)
 	}
 	text := strings.TrimSpace(resp.Message.Content)
-	tokens := resp.PromptEvalCount + resp.EvalCount
-	if tokens == 0 {
+	tokens := 0
+	if resp.PromptEvalCount >= 0 && resp.EvalCount >= 0 {
+		tokens = resp.PromptEvalCount + resp.EvalCount
+	}
+	if tokens <= 0 {
 		tokens = estimateTokens(systemPrompt, userPrompt, text)
 	}
 	return text, tokens, nil

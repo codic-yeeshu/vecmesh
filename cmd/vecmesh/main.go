@@ -224,22 +224,57 @@ func runSyncPipeline(ctx context.Context, home string, ws config.WorkspaceConfig
 		if !withAI {
 			continue
 		}
-		if emb != nil {
-			er, err := sync.EmbedRepo(ctx, home, ws.Name, repo, emb, ws.Policy.DailyTokenBudget)
+		repoBudget := func() (int, bool, error) {
+			if ws.Policy.DailyTokenBudget <= 0 {
+				return 0, false, nil
+			}
+			wsUsed, err := sync.WorkspaceTokensUsedToday(ctx, home, ws)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "[%s] embed skipped: %v\n", repo.Name, err)
-			} else if er.ChunksEmbedded > 0 || er.Paused {
-				fmt.Printf("[%s] embed (%s/%s): +%d chunks, ~%d tokens (paused=%v)\n",
-					repo.Name, emb.Provider(), emb.Model(), er.ChunksEmbedded, er.TokensUsed, er.Paused)
+				return 0, false, err
+			}
+			rem := ws.Policy.DailyTokenBudget - wsUsed
+			if rem <= 0 {
+				return 0, true, nil
+			}
+			repoUsed := 0
+			if st, err := store.OpenReadOnly(ctx, config.RepoDBPath(home, ws.Name, repo.Name)); err == nil {
+				repoUsed, _ = st.TokensUsedToday(ctx)
+				st.Close()
+			}
+			return repoUsed + rem, false, nil
+		}
+		if emb != nil {
+			budget, paused, bErr := repoBudget()
+			if bErr != nil {
+				fmt.Fprintf(os.Stderr, "[%s] embed skipped: %v\n", repo.Name, bErr)
+			} else if paused {
+				fmt.Printf("[%s] embed (%s/%s): paused (workspace daily_token_budget reached)\n", repo.Name, emb.Provider(), emb.Model())
+			} else {
+				er, err := sync.EmbedRepo(ctx, home, ws.Name, repo, emb, budget)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "[%s] embed skipped: %v\n", repo.Name, err)
+				} else if er.ChunksEmbedded > 0 || er.Paused {
+					fmt.Printf("[%s] embed (%s/%s): +%d chunks, ~%d tokens (paused=%v)\n",
+						repo.Name, emb.Provider(), emb.Model(), er.ChunksEmbedded, er.TokensUsed, er.Paused)
+				}
 			}
 		}
 		if sum != nil {
-			sr, err := sync.SummarizeRepo(ctx, home, ws.Name, repo, sum, ws.Policy)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "[%s] summarize skipped: %v\n", repo.Name, err)
-			} else if sr.Mode != "noop" {
-				fmt.Printf("[%s] track-b %s (%s/%s): %d features, %d commits, ~%d tokens (paused=%v)\n",
-					repo.Name, sr.Mode, sum.Provider(), sum.Model(), sr.FeaturesUpdated, sr.CommitsLogged, sr.TokensUsed, sr.Paused)
+			budget, paused, bErr := repoBudget()
+			if bErr != nil {
+				fmt.Fprintf(os.Stderr, "[%s] summarize skipped: %v\n", repo.Name, bErr)
+			} else if paused {
+				fmt.Printf("[%s] track-b paused (%s/%s): workspace daily_token_budget reached\n", repo.Name, sum.Provider(), sum.Model())
+			} else {
+				pol := ws.Policy
+				pol.DailyTokenBudget = budget
+				sr, err := sync.SummarizeRepo(ctx, home, ws.Name, repo, sum, pol)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "[%s] summarize skipped: %v\n", repo.Name, err)
+				} else if sr.Mode != "noop" {
+					fmt.Printf("[%s] track-b %s (%s/%s): %d features, %d commits, ~%d tokens (paused=%v)\n",
+						repo.Name, sr.Mode, sum.Provider(), sum.Model(), sr.FeaturesUpdated, sr.CommitsLogged, sr.TokensUsed, sr.Paused)
+				}
 			}
 		}
 	}
@@ -280,7 +315,25 @@ func cmdReembed(ctx context.Context, home string, args []string) error {
 			continue
 		}
 		matched++
-		er, err := sync.ReembedRepo(ctx, home, ws.Name, repo, emb, ws.Policy.DailyTokenBudget)
+		budget := ws.Policy.DailyTokenBudget
+		if budget > 0 {
+			wsUsed, err := sync.WorkspaceTokensUsedToday(ctx, home, ws)
+			if err != nil {
+				return err
+			}
+			rem := budget - wsUsed
+			if rem <= 0 {
+				fmt.Printf("[%s] reembed paused: workspace daily_token_budget (%d) reached\n", repo.Name, budget)
+				continue
+			}
+			repoUsed := 0
+			if st, err := store.OpenReadOnly(ctx, config.RepoDBPath(home, ws.Name, repo.Name)); err == nil {
+				repoUsed, _ = st.TokensUsedToday(ctx)
+				st.Close()
+			}
+			budget = repoUsed + rem
+		}
+		er, err := sync.ReembedRepo(ctx, home, ws.Name, repo, emb, budget)
 		if err != nil {
 			return err
 		}

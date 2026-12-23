@@ -154,3 +154,76 @@ func TestCommitDiffSummaryMergeCommit(t *testing.T) {
 		t.Fatalf("unexpected merge commit patch:\n%s", patch)
 	}
 }
+
+func TestSecurityFixesStreamBlobsPathspecsAndSHAValidation(t *testing.T) {
+	ctx := context.Background()
+	work := t.TempDir()
+
+	runTestGit(t, work, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(work, "app.go"), []byte("package main\nfunc App() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, ".env"), []byte("SUPER_SECRET=hunter2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Literal wildcard filename "*" must NOT expand onto ".env" when passed to git show.
+	if err := os.WriteFile(filepath.Join(work, "*"), []byte("benign wildcard file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, work, "add", ".")
+	runTestGit(t, work, "commit", "-m", "add wildcard and secret")
+	sha := strings.TrimSpace(runTestGit(t, work, "rev-parse", "HEAD"))
+
+	// 1. CommitDiffSummary with --literal-pathspecs must NOT leak .env via literal "*" filename.
+	changed, patch, err := CommitDiffSummary(ctx, work, sha, NewIgnoreFilter(nil), 8192)
+	if err != nil {
+		t.Fatalf("CommitDiffSummary: %v", err)
+	}
+	if strings.Contains(patch, "SUPER_SECRET") || strings.Contains(patch, "hunter2") {
+		t.Fatalf("CommitDiffSummary leaked .env via wildcard pathspec:\n%s", patch)
+	}
+	if len(changed) != 2 {
+		t.Fatalf("expected 2 non-secret files [*, app.go], got %v", changed)
+	}
+
+	// 2. StreamBlobs must skip newline-injected paths and never resolve HEAD:.env.
+	var streamed []string
+	err = StreamBlobs(ctx, work, sha, []string{"x\nHEAD:.env\ny", "app.go"}, MaxFileBytes, func(p string, content []byte) error {
+		streamed = append(streamed, p+":"+string(content))
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamBlobs: %v", err)
+	}
+	if len(streamed) != 1 || strings.Contains(streamed[0], "hunter2") || !strings.HasPrefix(streamed[0], "app.go:") {
+		t.Fatalf("StreamBlobs failed newline guard: %v", streamed)
+	}
+
+	// 3. All SHA-taking git helpers reject option-like values.
+	badSHA := "--output=/tmp/pwn"
+	if CommitExists(ctx, work, badSHA) {
+		t.Fatal("CommitExists accepted invalid SHA")
+	}
+	if _, err := ListFiles(ctx, work, badSHA); err == nil {
+		t.Fatal("ListFiles accepted invalid SHA")
+	}
+	if _, err := DiffFiles(ctx, work, badSHA, sha); err == nil {
+		t.Fatal("DiffFiles accepted invalid SHA")
+	}
+	if _, err := ReadBlob(ctx, work, badSHA, "app.go"); err == nil {
+		t.Fatal("ReadBlob accepted invalid SHA")
+	}
+	if _, err := LocalDrift(ctx, work, badSHA); err == nil {
+		t.Fatal("LocalDrift accepted invalid SHA")
+	}
+
+	// 4. IgnoreFilter caps pattern count.
+	var sb strings.Builder
+	for i := 0; i < 1000; i++ {
+		sb.WriteString("*.tmp\n")
+	}
+	f := NewIgnoreFilter([]byte(sb.String()))
+	if len(f.patterns) > maxIgnorePatterns {
+		t.Fatalf("expected patterns capped at %d, got %d", maxIgnorePatterns, len(f.patterns))
+	}
+}

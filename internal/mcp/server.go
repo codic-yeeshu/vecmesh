@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,9 +30,37 @@ const (
 const serverInstructions = "VecMesh indexes origin/main (not uncommitted local edits) into a fast AST call graph, FTS5 + sqlite-vec hybrid search, feature summaries, and self-healing agent findings. Prefer search_context, trace_impact, and get_feature before broad grep/find scans, and call save_finding to persist verified non-obvious discoveries pinned to files. Always check the [vecmesh] footer at the bottom of each response: if it reports STALE ON DISK files, read those live files from disk before relying on indexed snippets or editing."
 
 type Server struct {
-	home      string
-	workspace string
-	cwd       string
+	home        string
+	workspace   string
+	cwd         string
+	queryMu     sync.Mutex
+	queryDay    string
+	queryTokens int
+}
+
+func (s *Server) queryTokensUsedToday() int {
+	today := time.Now().UTC().Format("2006-01-02")
+	s.queryMu.Lock()
+	defer s.queryMu.Unlock()
+	if s.queryDay != today {
+		s.queryDay = today
+		s.queryTokens = 0
+	}
+	return s.queryTokens
+}
+
+func (s *Server) addQueryTokens(n int) {
+	if n <= 0 {
+		return
+	}
+	today := time.Now().UTC().Format("2006-01-02")
+	s.queryMu.Lock()
+	defer s.queryMu.Unlock()
+	if s.queryDay != today {
+		s.queryDay = today
+		s.queryTokens = 0
+	}
+	s.queryTokens += n
 }
 
 type SearchContextInput struct {
@@ -127,52 +156,75 @@ func (s *Server) handleSearchContext(ctx context.Context, _ *mcp.CallToolRequest
 	}
 
 	// Best-effort query embedding for hybrid RRF:
-	// skip external calls if no target repo has vectors or if daily_token_budget is exhausted.
+	// skip external calls if no target repo has a matching vector space or if workspace daily_token_budget is exhausted.
 	var (
 		queryVec    []float32
 		expectModel string
 		expectDims  int
 		embedNote   string
 	)
-	hasAnyVec := false
-	budgetExhausted := false
+	mc, mcErr := config.LoadMachineConfig(s.home)
+	if mcErr == nil {
+		expectModel = mc.AI.EmbeddingModel
+		expectDims = mc.AI.EmbeddingDims
+	}
+	hasMatchingVec := false
 	for _, repo := range repos {
 		st, err := store.OpenReadOnly(ctx, config.RepoDBPath(s.home, ws.Name, repo.Name))
 		if err != nil {
 			continue
 		}
 		if st.HasVecTable(ctx) {
-			hasAnyVec = true
-			if ws.Policy.DailyTokenBudget > 0 {
-				if used, err := st.TokensUsedToday(ctx); err != nil || used >= ws.Policy.DailyTokenBudget {
-					budgetExhausted = true
-				}
+			dbModel, _ := st.GetMeta(ctx, "embedding_model")
+			dbDims, _ := st.GetMeta(ctx, "embedding_dims")
+			modelOK := expectModel == "" || dbModel == "" || dbModel == expectModel
+			dimsOK := expectDims <= 0 || dbDims == "" || dbDims == strconv.Itoa(expectDims)
+			if modelOK && dimsOK {
+				hasMatchingVec = true
 			}
 		}
 		st.Close()
 	}
 
-	if hasAnyVec && !budgetExhausted {
-		if mc, err := config.LoadMachineConfig(s.home); err == nil {
-			expectModel = mc.AI.EmbeddingModel
-			expectDims = mc.AI.EmbeddingDims
-			if emb, err := ai.NewEmbedder(mc.AI); err == nil && emb != nil {
-				qText := strings.TrimSpace(in.Query)
-				if len(qText) > maxEmbedQueryBytes {
-					qText = qText[:maxEmbedQueryBytes]
-				}
-				qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-				vecs, _, qErr := emb.Embed(qCtx, []string{qText}, ai.TaskQuery)
-				cancel()
-				if qErr == nil && len(vecs) == 1 {
-					queryVec = vecs[0]
-					expectDims = len(vecs[0])
-				} else if qErr != nil {
-					embedNote = "offline/embed error (fell back to FTS5)"
-				}
+	budgetExhausted := false
+	if hasMatchingVec && ws.Policy.DailyTokenBudget > 0 {
+		wsUsed := s.queryTokensUsedToday()
+		for _, repo := range ws.Repos {
+			st, err := store.OpenReadOnly(ctx, config.RepoDBPath(s.home, ws.Name, repo.Name))
+			if err != nil {
+				continue
+			}
+			used, err := st.TokensUsedToday(ctx)
+			st.Close()
+			if err != nil {
+				budgetExhausted = true
+				break
+			}
+			wsUsed += used
+		}
+		if wsUsed >= ws.Policy.DailyTokenBudget {
+			budgetExhausted = true
+		}
+	}
+
+	if hasMatchingVec && !budgetExhausted && mcErr == nil {
+		if emb, err := ai.NewEmbedder(mc.AI); err == nil && emb != nil {
+			qText := strings.TrimSpace(in.Query)
+			if len(qText) > maxEmbedQueryBytes {
+				qText = qText[:maxEmbedQueryBytes]
+			}
+			qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			vecs, tok, qErr := emb.Embed(qCtx, []string{qText}, ai.TaskQuery)
+			cancel()
+			s.addQueryTokens(tok)
+			if qErr == nil && len(vecs) == 1 {
+				queryVec = vecs[0]
+				expectDims = len(vecs[0])
+			} else if qErr != nil {
+				embedNote = "offline/embed error (fell back to FTS5)"
 			}
 		}
-	} else if hasAnyVec && budgetExhausted {
+	} else if hasMatchingVec && budgetExhausted {
 		embedNote = "daily_token_budget reached (fell back to FTS5)"
 	}
 
@@ -402,6 +454,12 @@ func (s *Server) handleSaveFinding(ctx context.Context, _ *mcp.CallToolRequest, 
 	if rootErr == nil {
 		defer root.Close()
 	}
+	sha, _ := st.GetMeta(ctx, "last_ast_sha")
+	var ignoreBytes []byte
+	if git.IsValidSHA(sha) {
+		ignoreBytes, _ = git.ReadBlob(ctx, repo.Path, sha, ".vecmeshignore")
+	}
+	filter := git.NewIgnoreFilter(ignoreBytes)
 
 	pinned := make([]curated.PinnedFile, 0, len(in.PinnedFiles))
 	allHashed := true
@@ -414,8 +472,8 @@ func (s *Server) handleSaveFinding(ctx context.Context, _ *mcp.CallToolRequest, 
 		if p == "" || p == "." || p == ".." || strings.HasPrefix(p, "../") {
 			return nil, nil, fmt.Errorf("invalid pinned_file %q: path escapes repository", rawPath)
 		}
-		if git.IsSecretPath(p) {
-			return nil, nil, fmt.Errorf("refusing to pin secret file %q", p)
+		if git.IsSecretPath(p) || filter.ShouldIgnore(p) {
+			return nil, nil, fmt.Errorf("refusing to pin secret or ignored file %q", p)
 		}
 		h := hashes[p]
 		if h == "" && root != nil {
@@ -452,7 +510,6 @@ func (s *Server) handleSaveFinding(ctx context.Context, _ *mcp.CallToolRequest, 
 	if err := st.UpsertAgentNote(ctx, note); err != nil {
 		return nil, nil, err
 	}
-	sha, _ := st.GetMeta(ctx, "last_ast_sha")
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Saved finding `%s` (**%s**) in `%s` (status: `%s`, pinned files: %d).\n",
@@ -465,9 +522,13 @@ func (s *Server) handleSaveFinding(ctx context.Context, _ *mcp.CallToolRequest, 
 }
 
 func (s *Server) handleSyncStatus(ctx context.Context, _ *mcp.CallToolRequest, in SyncStatusInput) (*mcp.CallToolResult, any, error) {
-	wsName := in.Workspace
-	if wsName == "" {
-		wsName = s.workspace
+	wsName := s.workspace
+	if wsName != "" {
+		if req := strings.TrimSpace(in.Workspace); req != "" && req != wsName {
+			return nil, nil, fmt.Errorf("server is pinned to workspace %q", wsName)
+		}
+	} else {
+		wsName = in.Workspace
 	}
 	ws, _, err := config.ResolveWorkspace(s.home, wsName, s.cwd)
 	if err != nil {

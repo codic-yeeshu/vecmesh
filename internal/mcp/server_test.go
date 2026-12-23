@@ -134,6 +134,12 @@ func TestMCPToolsEndToEndWithDriftFooter(t *testing.T) {
 	}); err == nil && !res.IsError {
 		t.Fatalf("expected save_finding to reject absolute path, got %+v", res)
 	}
+	if res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "save_finding",
+		Arguments: map[string]any{"title": "GitCfg", "body": "Probe", "pinned_files": []string{".git/config"}},
+	}); err == nil && !res.IsError {
+		t.Fatalf("expected save_finding to reject .git/config via IgnoreFilter, got %+v", res)
+	}
 	unpinnedRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "save_finding",
 		Arguments: map[string]any{"title": "Unpinned", "body": "Needs check", "pinned_files": []string{}},
@@ -214,6 +220,14 @@ func TestMCPToolsEndToEndWithDriftFooter(t *testing.T) {
 	mismatchText := extractText(t, mismatchRes)
 	if !strings.Contains(mismatchText, "MISMATCH with config gemini/gemini-embedding-2 dims=1536") {
 		t.Fatalf("expected dims mismatch warning in sync_status, got:\n%s", mismatchText)
+	}
+
+	// 7. sync_status must not allow overriding a pinned server workspace.
+	if res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "sync_status",
+		Arguments: map[string]any{"workspace": "other-ws"},
+	}); err == nil && !res.IsError {
+		t.Fatalf("expected sync_status to reject overriding pinned workspace, got %+v", res)
 	}
 }
 

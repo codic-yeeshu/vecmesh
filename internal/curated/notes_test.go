@@ -79,4 +79,31 @@ func TestAppendLoadAndDeterministicMerge(t *testing.T) {
 	if _, err := AppendNote(path, Note{Title: "bad scope", BodyMD: "ok", Scope: "admin"}); err == nil {
 		t.Fatal("expected error for invalid scope")
 	}
+
+	// Parsed UTC timestamp ordering: .5Z is newer than whole-second Z even though 'Z' > '.' lexicographically.
+	frac := MergeNotes([]Note{
+		{ID: "note_ts", Title: "t", BodyMD: "whole", Status: StatusVerified, UpdatedAt: "2026-12-23T10:00:00Z"},
+		{ID: "note_ts", Title: "t", BodyMD: "frac", Status: StatusNeedsReview, UpdatedAt: "2026-12-23T10:00:00.5Z"},
+	})
+	if len(frac) != 1 || frac[0].Status != StatusNeedsReview {
+		t.Fatalf("expected fractional timestamp .5Z to beat whole-second Z, got %+v", frac)
+	}
+
+	// Poisoned far-future or non-RFC3339 timestamps written directly to notes.jsonl must be ignored by LoadNotes.
+	poisonLine := `{"id":"note_1","repo":"api","scope":"repo","title":"Poison","body_md":"Stay verified","status":"verified","updated_at":"9999-12-31T23:59:59Z"}` + "\n" +
+		`{"id":"note_1","repo":"api","scope":"repo","title":"Poison2","body_md":"Stay verified","status":"verified","updated_at":"zzzz"}` + "\n"
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(poisonLine)
+	f.Close()
+
+	afterPoison, err := LoadNotes(path, false)
+	if err != nil {
+		t.Fatalf("LoadNotes after poison: %v", err)
+	}
+	if len(afterPoison) != 1 || afterPoison[0].Status != StatusNeedsReview {
+		t.Fatalf("poisoned future/invalid timestamp overrode note_1: %+v", afterPoison)
+	}
 }

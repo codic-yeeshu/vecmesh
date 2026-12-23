@@ -68,7 +68,7 @@ func ResolveTarget(ctx context.Context, repoPath, branch string, fetch bool) (Ta
 }
 
 func CommitExists(ctx context.Context, repoPath, sha string) bool {
-	if sha == "" {
+	if !IsValidSHA(sha) {
 		return false
 	}
 	_, err := runGit(ctx, repoPath, "cat-file", "-e", sha+"^{commit}")
@@ -77,6 +77,9 @@ func CommitExists(ctx context.Context, repoPath, sha string) bool {
 
 // ListFiles returns all regular file paths at commit sha (excluding submodules/symlinks).
 func ListFiles(ctx context.Context, repoPath, sha string) ([]string, error) {
+	if !IsValidSHA(sha) {
+		return nil, fmt.Errorf("invalid commit SHA %q", sha)
+	}
 	out, err := runGit(ctx, repoPath, "ls-tree", "-r", "-z", "--full-tree", sha)
 	if err != nil {
 		return nil, fmt.Errorf("git ls-tree %s: %w", sha, err)
@@ -104,6 +107,9 @@ func ListFiles(ctx context.Context, repoPath, sha string) ([]string, error) {
 
 // DiffFiles returns changed, added, deleted, and renamed files between two commits.
 func DiffFiles(ctx context.Context, repoPath, fromSHA, toSHA string) ([]FileChange, error) {
+	if !IsValidSHA(fromSHA) || !IsValidSHA(toSHA) {
+		return nil, fmt.Errorf("invalid commit SHA range %q..%q", fromSHA, toSHA)
+	}
 	if !CommitExists(ctx, repoPath, fromSHA) {
 		return nil, ErrCommitNotFound
 	}
@@ -145,23 +151,66 @@ func DiffFiles(ctx context.Context, repoPath, fromSHA, toSHA string) ([]FileChan
 	return changes, nil
 }
 
-// ReadBlob reads a single file blob from sha without touching the working tree.
+// ReadBlob reads a single file blob from sha without touching the working tree,
+// streaming with a hard MaxFileBytes cap to prevent memory exhaustion.
 func ReadBlob(ctx context.Context, repoPath, sha, path string) ([]byte, error) {
-	out, err := runGit(ctx, repoPath, "show", sha+":"+path)
+	if !IsValidSHA(sha) {
+		return nil, fmt.Errorf("invalid commit SHA %q", sha)
+	}
+	if path == "" || strings.ContainsAny(path, "\x00\r\n") {
+		return nil, fmt.Errorf("invalid blob path %q", path)
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "show", sha+":"+path)
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("git show %s:%s: %w", sha, path, err)
+		return nil, fmt.Errorf("git show stdout pipe: %w", err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start git show %s:%s: %w", sha, path, err)
+	}
+	out, readErr := io.ReadAll(io.LimitReader(stdout, int64(MaxFileBytes)+1))
+	truncated := len(out) > MaxFileBytes
+	if truncated {
+		_ = cmd.Process.Kill()
+	}
+	waitErr := cmd.Wait()
+	if readErr != nil {
+		return nil, fmt.Errorf("read git show %s:%s: %w", sha, path, readErr)
+	}
+	if truncated {
+		return nil, fmt.Errorf("blob %s exceeds %d bytes", path, MaxFileBytes)
+	}
+	if waitErr != nil {
+		return nil, fmt.Errorf("git show %s:%s: %w (%s)", sha, path, waitErr, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
 }
 
 // StreamBlobs streams blobs at commit sha via a single `git cat-file --batch` process,
-// skipping files over maxBytes or containing NUL bytes (binary).
+// skipping files over maxBytes, containing control newlines (preventing batch stdin injection),
+// or containing NUL bytes (binary).
 func StreamBlobs(ctx context.Context, repoPath, sha string, paths []string, maxBytes int, fn func(path string, content []byte) error) error {
 	if len(paths) == 0 {
 		return nil
 	}
+	if !IsValidSHA(sha) {
+		return fmt.Errorf("invalid commit SHA %q", sha)
+	}
 	if maxBytes <= 0 {
 		maxBytes = MaxFileBytes
+	}
+
+	safePaths := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if p == "" || strings.ContainsAny(p, "\x00\r\n") {
+			continue
+		}
+		safePaths = append(safePaths, p)
+	}
+	if len(safePaths) == 0 {
+		return nil
 	}
 
 	cmd := exec.CommandContext(ctx, "git", "-C", repoPath, "cat-file", "--batch")
@@ -184,7 +233,7 @@ func StreamBlobs(ctx context.Context, repoPath, sha string, paths []string, maxB
 	go func() {
 		bw := bufio.NewWriter(stdin)
 		var werr error
-		for _, p := range paths {
+		for _, p := range safePaths {
 			if _, werr = bw.WriteString(sha + ":" + p + "\n"); werr != nil {
 				break
 			}
@@ -198,7 +247,7 @@ func StreamBlobs(ctx context.Context, repoPath, sha string, paths []string, maxB
 
 	br := bufio.NewReaderSize(stdout, 64*1024)
 	var cbErr error
-	for _, p := range paths {
+	for _, p := range safePaths {
 		header, err := br.ReadString('\n')
 		if err != nil {
 			cbErr = fmt.Errorf("read cat-file header for %s: %w", p, err)
@@ -268,7 +317,10 @@ func LocalDrift(ctx context.Context, repoPath, indexedSHA string) ([]string, err
 	if indexedSHA == "" {
 		return nil, nil
 	}
-	out, err := runGit(ctx, repoPath, "diff", "--name-only", indexedSHA)
+	if !IsValidSHA(indexedSHA) {
+		return nil, fmt.Errorf("invalid commit SHA %q", indexedSHA)
+	}
+	out, err := runGit(ctx, repoPath, "diff", "--name-only", indexedSHA, "--")
 	if err != nil {
 		return nil, fmt.Errorf("git diff --name-only %s: %w", indexedSHA, err)
 	}
@@ -363,22 +415,27 @@ func CommitDiffSummary(ctx context.Context, repoPath, sha string, filter *Ignore
 	if err != nil {
 		return nil, "", fmt.Errorf("git diff-tree %s: %w", sha, err)
 	}
+	const maxCommitDiffPaths = 200
 	var allowed []string
 	for _, entry := range bytes.Split(filesOut, []byte{0}) {
-		p := strings.TrimSpace(string(entry))
-		if p == "" || IsSecretPath(p) {
+		p := string(entry)
+		if p == "" || strings.ContainsAny(p, "\x00\r\n") || IsSecretPath(p) {
 			continue
 		}
 		if filter != nil && filter.ShouldIgnore(p) {
 			continue
 		}
 		allowed = append(allowed, p)
+		if len(allowed) >= maxCommitDiffPaths {
+			break
+		}
 	}
 	if len(allowed) == 0 {
 		return nil, "", nil
 	}
 
-	args := append([]string{"-C", repoPath, "show", "-m", "--first-parent", "--stat", "--patch", "--format=", sha, "--"}, allowed...)
+	// --literal-pathspecs prevents filenames like "*" or ":(glob)**" from expanding onto excluded secret files.
+	args := append([]string{"-C", repoPath, "--literal-pathspecs", "show", "-m", "--first-parent", "--stat", "--patch", "--format=", sha, "--"}, allowed...)
 	cmd := exec.CommandContext(ctx, "git", args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
