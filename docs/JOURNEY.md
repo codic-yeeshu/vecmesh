@@ -44,3 +44,13 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
   * **Cold CGO compile time:** Compiling `tree-sitter-typescript` (both `typescript` and `tsx` C grammars) + `go-sqlite3` cold with `-race` takes ~3–4 minutes on first build; subsequent builds hit Go's build cache in seconds.
   * **CLI simplicity:** Used stdlib `flag` instead of Cobra for the 5 subcommands to keep dependencies and binary startup lean.
   * **Edge resolution shortcut:** `Store.ResolveEdges` matches same-file, qualified, and low-ambiguity short symbol names (`COUNT <= 3`) without full type inference; upgrade when language-specific import scoping is needed.
+
+### 2026-12-23 — `m1-query-fixes` — Deduplicate Downstream Callees & Boost Exact Symbol Ranking
+* **Milestone:** Milestone 1 (Polish)
+* **What changed:**
+  * Dropped `d.call_line` from `calleeSQL`'s `GROUP BY` in `internal/store/query.go` (using `MIN(d.call_line)` / `MIN(d.depth)`) so repeated calls to the same callee emit a single row per `(symbol, edge_type)`.
+  * Added tiered exact/qualified/prefix/substring `symbols.name` boosting + non-test priority ahead of raw FTS5 `bm25()` in `SearchFTS` so long function definitions rank #1 over short structs/tests.
+  * Increased `formatDriftFooter` timeout from `150ms` to `500ms` to eliminate flaky timeouts under heavy parallel `-race` CPU load.
+* **Key files:** `internal/store/query.go`, `internal/store/store_test.go`, `internal/mcp/server.go`
+* **Why / Notes / Gotchas:**
+  * Raw BM25 length normalization penalizes real multi-line symbol definitions when a query term repeats densely in a 3-line struct or test; escaping SQLite `LIKE` wildcards (`%`, `_`, `\`) keeps underscore identifiers (`sync_jobs`) exact.

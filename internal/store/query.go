@@ -53,6 +53,9 @@ func (s *Store) SearchFTS(ctx context.Context, rawQuery string, limit int) ([]Se
 		return nil, nil
 	}
 
+	qLower := strings.ToLower(strings.TrimSpace(rawQuery))
+	qEsc := escapeLike(qLower)
+
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT c.id, c.file_path, c.start_line, c.end_line,
 		       COALESCE(sym.qualified, sym.name, ''),
@@ -64,8 +67,29 @@ func (s *Store) SearchFTS(ctx context.Context, rawQuery string, limit int) ([]Se
 		JOIN chunks c ON c.id = chunks_fts.rowid
 		LEFT JOIN symbols sym ON sym.id = c.symbol_id
 		WHERE chunks_fts MATCH ?
-		ORDER BY score ASC
-		LIMIT ?`, ftsQuery, limit)
+		ORDER BY
+			CASE
+				WHEN LOWER(sym.name) = ? OR LOWER(sym.qualified) = ? THEN 0
+				WHEN LOWER(sym.qualified) LIKE ? ESCAPE '\' THEN 1
+				WHEN LOWER(sym.name) LIKE ? ESCAPE '\' THEN 2
+				WHEN LOWER(sym.name) LIKE ? ESCAPE '\' THEN 3
+				ELSE 4
+			END ASC,
+			CASE
+				WHEN c.file_path LIKE '%\_test.go' ESCAPE '\'
+				  OR c.file_path LIKE '%.test.%'
+				  OR c.file_path LIKE '%.spec.%' THEN 1
+				ELSE 0
+			END ASC,
+			score ASC,
+			c.start_line ASC
+		LIMIT ?`,
+		ftsQuery,
+		qLower, qLower,
+		"%."+qEsc,
+		qEsc+"%",
+		"%"+qEsc+"%",
+		limit)
 	if err != nil {
 		return nil, fmt.Errorf("fts search %q: %w", rawQuery, err)
 	}
@@ -157,11 +181,11 @@ func (s *Store) TraceImpact(ctx context.Context, target string, maxDepth int) (I
 			  AND e.dst_symbol_id IS NOT NULL
 			  AND instr(d.visited, ',' || e.dst_symbol_id || ',') = 0
 		)
-		SELECT DISTINCT s.id, s.name, s.qualified, s.kind, s.file_path, s.start_line, s.end_line,
-		       d.edge_type, d.call_line, MIN(d.depth) AS min_depth
+		SELECT s.id, s.name, s.qualified, s.kind, s.file_path, s.start_line, s.end_line,
+		       d.edge_type, MIN(d.call_line) AS first_call_line, MIN(d.depth) AS min_depth
 		FROM downstream d
 		JOIN symbols s ON s.id = d.sym_id
-		GROUP BY s.id, d.edge_type, d.call_line
+		GROUP BY s.id, d.edge_type
 		ORDER BY min_depth ASC, s.file_path ASC, s.start_line ASC
 		LIMIT 100`, inClause)
 
@@ -267,4 +291,9 @@ func sanitizeFTSQuery(raw string) string {
 	last := tokens[len(tokens)-1]
 	tokens[len(tokens)-1] = last + "*"
 	return strings.Join(tokens, " ")
+}
+
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
 }

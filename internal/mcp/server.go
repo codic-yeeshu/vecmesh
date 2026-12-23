@@ -272,7 +272,7 @@ func selectRepos(ws config.WorkspaceConfig, explicit, cwdRepo string, allowAll b
 
 func formatDriftFooter(ctx context.Context, repo config.RepoConfig, sha string) string {
 	short := shortOrNone(sha)
-	driftCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	driftCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 
 	files, err := git.LocalDrift(driftCtx, repo.Path, sha)
