@@ -1,6 +1,10 @@
 package extract
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 func TestGoExtractor(t *testing.T) {
 	reg := DefaultRegistry()
@@ -95,5 +99,49 @@ def notify_ledger(invoice_id):
 	}
 	if !sawSelfCall || !sawTopCall {
 		t.Fatalf("expected self call and notify_ledger call, got %+v", res.Edges)
+	}
+}
+
+func TestBuildChunksBoundsNestedPythonClassesAndOversizedLines(t *testing.T) {
+	reg := DefaultRegistry()
+
+	// Deeply nested Python classes wrapping a large inner method body must NOT amplify quadratically.
+	var sb strings.Builder
+	for i := 0; i < 40; i++ {
+		sb.WriteString(strings.Repeat("    ", i))
+		fmt.Fprintf(&sb, "class C%d:\n", i)
+	}
+	indent := strings.Repeat("    ", 40)
+	sb.WriteString(indent + "def leaf(self):\n")
+	for i := 0; i < 120; i++ {
+		fmt.Fprintf(&sb, "%s    x%d = %q\n", indent, i, strings.Repeat("a", 80))
+	}
+	src := []byte(sb.String())
+
+	res, ok, err := reg.ExtractFile("nested.py", src)
+	if err != nil || !ok {
+		t.Fatalf("ExtractFile nested.py: ok=%v err=%v", ok, err)
+	}
+	totalBytes := 0
+	for _, c := range res.Chunks {
+		if len(c.Text) > maxChunkBytes {
+			t.Fatalf("chunk exceeded maxChunkBytes (%d): got %d", maxChunkBytes, len(c.Text))
+		}
+		totalBytes += len(c.Text)
+	}
+	if len(res.Chunks) > maxChunksPerFile || totalBytes > maxChunkBytesPerFile {
+		t.Fatalf("chunk amplification exceeded cap: chunks=%d bytes=%d", len(res.Chunks), totalBytes)
+	}
+
+	// Single-line 64 KB file must still produce chunks capped at maxChunkBytes.
+	singleLine := []byte("package main; var s = \"" + strings.Repeat("z", 64*1024) + "\"")
+	res2, ok2, err2 := reg.ExtractFile("bigline.go", singleLine)
+	if err2 != nil || !ok2 || len(res2.Chunks) == 0 {
+		t.Fatalf("ExtractFile bigline.go: ok=%v err=%v chunks=%d", ok2, err2, len(res2.Chunks))
+	}
+	for _, c := range res2.Chunks {
+		if len(c.Text) > maxChunkBytes {
+			t.Fatalf("single-line chunk exceeded maxChunkBytes: got %d", len(c.Text))
+		}
 	}
 }

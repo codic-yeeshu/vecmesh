@@ -75,7 +75,7 @@ func (o *OpenAIEmbedder) Embed(ctx context.Context, texts []string, _ string) ([
 		out[d.Index] = d.Embedding
 	}
 	tokens := resp.Usage.TotalTokens
-	if tokens == 0 {
+	if tokens <= 0 {
 		tokens = estimateTokens(texts...)
 	}
 	return out, tokens, nil
@@ -134,7 +134,7 @@ func (o *OpenAISummarizer) Summarize(ctx context.Context, systemPrompt, userProm
 	}
 	text := strings.TrimSpace(resp.Choices[0].Message.Content)
 	tokens := resp.Usage.TotalTokens
-	if tokens == 0 {
+	if tokens <= 0 {
 		tokens = estimateTokens(systemPrompt, userPrompt, text)
 	}
 	return text, tokens, nil

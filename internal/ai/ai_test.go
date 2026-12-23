@@ -202,3 +202,36 @@ func TestPostJSONRetriesTransientErrors(t *testing.T) {
 		t.Fatalf("expected immediate 401 failure without retries: attempts=%d err=%v", attempts, err)
 	}
 }
+
+func TestNegativeProviderTokenCountsFallBackToEstimate(t *testing.T) {
+	ctx := context.Background()
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/v1/embeddings":
+			return jsonResponse(200, map[string]any{
+				"data":  []map[string]any{{"index": 0, "embedding": []float32{0.5, 0.5}}},
+				"usage": map[string]any{"total_tokens": -999},
+			}), nil
+		case "/api/chat":
+			return jsonResponse(200, map[string]any{
+				"message":           map[string]any{"content": "ok"},
+				"prompt_eval_count": -50,
+				"eval_count":        10,
+			}), nil
+		default:
+			return jsonResponse(404, map[string]string{"error": "not found"}), nil
+		}
+	})}
+
+	oe := NewOpenAIEmbedder("k", "https://mock.local", "text-embedding-3-small", 2)
+	oe.client = client
+	if _, tok, err := oe.Embed(ctx, []string{"hello world"}, TaskQuery); err != nil || tok <= 0 {
+		t.Fatalf("expected positive fallback tokens on negative OpenAI usage, got tok=%d err=%v", tok, err)
+	}
+
+	ls := NewOllamaSummarizer("http://mock.local", "qwen2.5-coder:7b")
+	ls.client = client
+	if _, tok, err := ls.Summarize(ctx, "sys", "usr"); err != nil || tok <= 0 {
+		t.Fatalf("expected positive fallback tokens on negative Ollama usage, got tok=%d err=%v", tok, err)
+	}
+}

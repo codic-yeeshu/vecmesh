@@ -105,6 +105,15 @@ func SyncRepo(ctx context.Context, home, wsName string, repo config.RepoConfig, 
 		} else if err != nil {
 			return failJob(err)
 		} else {
+			// If .vecmeshignore changed, switch to a full sync so newly excluded files are purged.
+			for _, ch := range changes {
+				if ch.Path == ".vecmeshignore" || ch.OldPath == ".vecmeshignore" {
+					fullSync = true
+					break
+				}
+			}
+		}
+		if !fullSync {
 			res.Mode = "incremental"
 			for _, ch := range changes {
 				switch ch.Status {

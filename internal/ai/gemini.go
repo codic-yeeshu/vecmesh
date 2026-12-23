@@ -167,7 +167,7 @@ func (g *GeminiSummarizer) Summarize(ctx context.Context, systemPrompt, userProm
 	}
 	text := strings.TrimSpace(strings.Join(parts, "\n"))
 	tokens := resp.Usage.TotalTokens
-	if tokens == 0 {
+	if tokens <= 0 {
 		tokens = estimateTokens(systemPrompt, userPrompt, text)
 	}
 	return text, tokens, nil

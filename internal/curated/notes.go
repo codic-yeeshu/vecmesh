@@ -19,10 +19,13 @@ const (
 	StatusNeedsReview = "needs_review"
 	StatusObsolete    = "obsolete"
 
-	MaxTitleBytes  = 256
-	MaxBodyBytes   = 64 * 1024
-	MaxPinnedFiles = 64
-	MaxRecordBytes = 256 * 1024
+	MaxTitleBytes     = 256
+	MaxBodyBytes      = 64 * 1024
+	MaxPinnedFiles    = 64
+	MaxRecordBytes    = 256 * 1024
+	MaxNotesFileBytes = 16 * 1024 * 1024
+	MaxActiveNotes    = 2000
+	maxFutureSkew     = 5 * time.Minute
 )
 
 type PinnedFile struct {
@@ -49,34 +52,55 @@ func NewNoteID() string {
 	return "note_" + hex.EncodeToString(b[:])
 }
 
-// AppendNote validates bounds and appends a single JSONL record to notes.jsonl (owner-only 0600).
-func AppendNote(path string, n Note) (Note, error) {
+func validateNoteBounds(n *Note, checkFuture bool) error {
 	n.Title = strings.TrimSpace(n.Title)
 	n.BodyMD = strings.TrimSpace(n.BodyMD)
 	if n.Title == "" || n.BodyMD == "" {
-		return n, errors.New("note title and body_md are required")
+		return errors.New("note title and body_md are required")
 	}
 	if len(n.Title) > MaxTitleBytes {
-		return n, fmt.Errorf("note title exceeds %d bytes", MaxTitleBytes)
+		return fmt.Errorf("note title exceeds %d bytes", MaxTitleBytes)
 	}
 	if len(n.BodyMD) > MaxBodyBytes {
-		return n, fmt.Errorf("note body_md exceeds %d bytes", MaxBodyBytes)
+		return fmt.Errorf("note body_md exceeds %d bytes", MaxBodyBytes)
 	}
 	if len(n.PinnedFiles) > MaxPinnedFiles {
-		return n, fmt.Errorf("note pinned_files exceeds %d entries", MaxPinnedFiles)
-	}
-	if n.ID == "" {
-		n.ID = NewNoteID()
+		return fmt.Errorf("note pinned_files exceeds %d entries", MaxPinnedFiles)
 	}
 	switch n.Scope {
 	case "":
 		n.Scope = "repo"
 	case "repo", "feature", "symbol":
 	default:
-		return n, fmt.Errorf("invalid note scope %q (must be repo, feature, or symbol)", n.Scope)
+		return fmt.Errorf("invalid note scope %q (must be repo, feature, or symbol)", n.Scope)
 	}
-	if n.Status == "" {
+	switch n.Status {
+	case "":
 		n.Status = StatusVerified
+	case StatusVerified, StatusNeedsReview, StatusObsolete:
+	default:
+		return fmt.Errorf("invalid note status %q", n.Status)
+	}
+	if n.UpdatedAt != "" {
+		ts, err := time.Parse(time.RFC3339Nano, n.UpdatedAt)
+		if err != nil {
+			return fmt.Errorf("invalid note updated_at %q: %w", n.UpdatedAt, err)
+		}
+		if checkFuture && ts.UTC().After(time.Now().UTC().Add(maxFutureSkew)) {
+			return fmt.Errorf("note updated_at %q is too far in the future", n.UpdatedAt)
+		}
+		n.UpdatedAt = ts.UTC().Format(time.RFC3339Nano)
+	}
+	return nil
+}
+
+// AppendNote validates bounds and appends a single JSONL record to notes.jsonl (owner-only 0600).
+func AppendNote(path string, n Note) (Note, error) {
+	if err := validateNoteBounds(&n, false); err != nil {
+		return n, err
+	}
+	if n.ID == "" {
+		n.ID = NewNoteID()
 	}
 	if n.UpdatedAt == "" {
 		n.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -92,6 +116,9 @@ func AppendNote(path string, n Note) (Note, error) {
 	if len(line) > MaxRecordBytes {
 		return n, fmt.Errorf("serialized note exceeds %d bytes", MaxRecordBytes)
 	}
+	if info, err := os.Stat(path); err == nil && info.Size()+int64(len(line))+1 > MaxNotesFileBytes {
+		return n, fmt.Errorf("notes file exceeds maximum size of %d bytes", MaxNotesFileBytes)
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return n, fmt.Errorf("open %s: %w", path, err)
@@ -104,21 +131,29 @@ func AppendNote(path string, n Note) (Note, error) {
 	return n, nil
 }
 
-// LoadNotes reads all JSONL records and folds them deterministically by (id, updated_at),
-// omitting tombstoned (Deleted=true) entries unless includeDeleted is true.
+// LoadNotes streams JSONL records, validates per-record bounds and RFC3339Nano timestamps,
+// and folds them deterministically by (id, updated_at) without buffering full uncompacted history.
 func LoadNotes(path string, includeDeleted bool) ([]Note, error) {
-	f, err := os.Open(path)
+	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, fmt.Errorf("stat %s: %w", path, err)
+	}
+	if info.Size() > MaxNotesFileBytes {
+		return nil, fmt.Errorf("notes file %s exceeds maximum size of %d bytes", path, MaxNotesFileBytes)
+	}
+
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	defer f.Close()
 
-	var raw []Note
+	byID := make(map[string]Note)
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	sc.Buffer(make([]byte, 64*1024), MaxRecordBytes)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -128,26 +163,38 @@ func LoadNotes(path string, includeDeleted bool) ([]Note, error) {
 		if err := json.Unmarshal([]byte(line), &n); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
-		raw = append(raw, n)
+		if n.ID == "" {
+			continue
+		}
+		if err := validateNoteBounds(&n, true); err != nil {
+			continue
+		}
+		prev, ok := byID[n.ID]
+		if !ok {
+			if len(byID) >= MaxActiveNotes {
+				continue
+			}
+			byID[n.ID] = n
+		} else if isNewer(n, prev) {
+			byID[n.ID] = n
+		}
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("scan %s: %w", path, err)
 	}
 
-	merged := MergeNotes(raw)
-	if includeDeleted {
-		return merged, nil
-	}
-	var active []Note
-	for _, n := range merged {
-		if !n.Deleted {
-			active = append(active, n)
+	out := make([]Note, 0, len(byID))
+	for _, n := range byID {
+		if !includeDeleted && n.Deleted {
+			continue
 		}
+		out = append(out, n)
 	}
-	return active, nil
+	sortNotes(out)
+	return out, nil
 }
 
-// MergeNotes folds multiple note streams deterministically: newest UpdatedAt wins per ID
+// MergeNotes folds multiple note streams deterministically: newest parsed UTC UpdatedAt wins per ID
 // (with tombstone tie-breaking so deletes never resurrect).
 func MergeNotes(streams ...[]Note) []Note {
 	byID := make(map[string]Note)
@@ -166,16 +213,47 @@ func MergeNotes(streams ...[]Note) []Note {
 	for _, n := range byID {
 		out = append(out, n)
 	}
+	sortNotes(out)
+	return out
+}
+
+func sortNotes(out []Note) {
 	sort.Slice(out, func(i, j int) bool {
+		ti, oki := parseNoteTime(out[i].UpdatedAt)
+		tj, okj := parseNoteTime(out[j].UpdatedAt)
+		if oki && okj && !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		if oki != okj {
+			return oki
+		}
 		if out[i].UpdatedAt != out[j].UpdatedAt {
 			return out[i].UpdatedAt > out[j].UpdatedAt
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out
+}
+
+func parseNoteTime(s string) (time.Time, bool) {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t.UTC(), true
 }
 
 func isNewer(cand, prev Note) bool {
+	tc, okc := parseNoteTime(cand.UpdatedAt)
+	tp, okp := parseNoteTime(prev.UpdatedAt)
+	if okc && okp {
+		if !tc.Equal(tp) {
+			return tc.After(tp)
+		}
+		return cand.Deleted && !prev.Deleted
+	}
+	if okc != okp {
+		return okc
+	}
 	if cand.UpdatedAt != prev.UpdatedAt {
 		return cand.UpdatedAt > prev.UpdatedAt
 	}

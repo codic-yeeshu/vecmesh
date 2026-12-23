@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/codic-yeeshu/vecmesh/internal/curated"
 )
@@ -96,5 +99,67 @@ func TestHybridRRFAndGracefulModelMismatchFallback(t *testing.T) {
 	notes, _ := st.FindAgentNotes(ctx, "Stripe", 5)
 	if len(feats) != 1 || len(commits) != 1 || len(notes) != 1 {
 		t.Fatalf("expected 1 feature/commit/note, got %d/%d/%d", len(feats), len(commits), len(notes))
+	}
+}
+
+func TestStorePermissionsAndBoundedTraceImpactBFS(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "data", "dense.db")
+	st, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	// DB file must be owner-only 0600.
+	info, err := os.Stat(dbPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions on %s, got %v (err=%v)", dbPath, info.Mode().Perm(), err)
+	}
+
+	// Build a 6-node chain with 50 duplicate edges per hop (50^5 = 312M paths in naive recursive CTEs).
+	syms := make([]SymbolRecord, 6)
+	for i := range syms {
+		syms[i] = SymbolRecord{
+			Name: fmt.Sprintf("F%d", i), Qualified: fmt.Sprintf("pkg.F%d", i),
+			Kind: "function", StartLine: i + 1, EndLine: i + 1, Exported: true,
+		}
+	}
+	var edges []EdgeRecord
+	for hop := 0; hop < 5; hop++ {
+		for rep := 0; rep < 50; rep++ {
+			edges = append(edges, EdgeRecord{
+				SrcSymbolIndex: hop,
+				DstName:        fmt.Sprintf("F%d", hop+1),
+				EdgeType:       "calls",
+				Line:           hop*100 + rep + 1,
+			})
+		}
+	}
+	tx, err := st.BeginTx(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.ReplaceFile(ctx, FileRecord{Path: "chain.go", Language: "go", ContentHash: "h1"}, syms, edges, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResolveEdges(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	impact, err := st.TraceImpact(ctx, "F5", 5)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("TraceImpact: %v", err)
+	}
+	if len(impact.Callers) != 5 {
+		t.Fatalf("expected 5 unique upstream callers in chain, got %d", len(impact.Callers))
+	}
+	if elapsed > time.Second {
+		t.Fatalf("TraceImpact took too long on dense duplicate edges: %v", elapsed)
 	}
 }

@@ -118,6 +118,19 @@ func ContentHash(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+const (
+	maxChunkBytes        = 8 * 1024
+	maxChunksPerFile     = 200
+	maxChunkBytesPerFile = 512 * 1024
+)
+
+func capChunkText(s string) string {
+	if len(s) <= maxChunkBytes {
+		return s
+	}
+	return s[:maxChunkBytes]
+}
+
 func buildChunks(filePath string, content []byte, symbols []store.SymbolRecord) []store.ChunkRecord {
 	lines := strings.Split(string(content), "\n")
 	if len(symbols) == 0 {
@@ -125,7 +138,28 @@ func buildChunks(filePath string, content []byte, symbols []store.SymbolRecord) 
 	}
 
 	var chunks []store.ChunkRecord
+	totalBytes := 0
+	appendChunk := func(symIdx, start, end int, text string) bool {
+		if len(chunks) >= maxChunksPerFile || totalBytes >= maxChunkBytesPerFile {
+			return false
+		}
+		text = capChunkText(text)
+		chunks = append(chunks, store.ChunkRecord{
+			FilePath:    filePath,
+			SymbolIndex: symIdx,
+			ContentHash: ContentHash([]byte(text)),
+			StartLine:   start,
+			EndLine:     end,
+			Text:        text,
+		})
+		totalBytes += len(text)
+		return true
+	}
+
 	for i, sym := range symbols {
+		if len(chunks) >= maxChunksPerFile || totalBytes >= maxChunkBytesPerFile {
+			break
+		}
 		start := sym.StartLine
 		end := sym.EndLine
 		if start < 1 {
@@ -137,16 +171,25 @@ func buildChunks(filePath string, content []byte, symbols []store.SymbolRecord) 
 		if start > end {
 			continue
 		}
+		// For container classes wrapping nested symbols, emit only the class header up to its first child
+		// to prevent quadratic chunk amplification on deeply nested classes.
+		if sym.Kind == "class" {
+			firstChildStart := 0
+			for j := i + 1; j < len(symbols); j++ {
+				if symbols[j].StartLine > start && symbols[j].EndLine <= end {
+					firstChildStart = symbols[j].StartLine
+					break
+				}
+			}
+			if firstChildStart > start {
+				end = firstChildStart - 1
+			}
+		}
 		if end-start+1 <= maxChunkLines {
 			text := strings.Join(lines[start-1:end], "\n")
-			chunks = append(chunks, store.ChunkRecord{
-				FilePath:    filePath,
-				SymbolIndex: i,
-				ContentHash: ContentHash([]byte(text)),
-				StartLine:   start,
-				EndLine:     end,
-				Text:        text,
-			})
+			if !appendChunk(i, start, end, text) {
+				break
+			}
 			continue
 		}
 		for cur := start; cur <= end; cur += chunkWindowLines - chunkOverlapLines {
@@ -155,14 +198,9 @@ func buildChunks(filePath string, content []byte, symbols []store.SymbolRecord) 
 				winEnd = end
 			}
 			text := strings.Join(lines[cur-1:winEnd], "\n")
-			chunks = append(chunks, store.ChunkRecord{
-				FilePath:    filePath,
-				SymbolIndex: i,
-				ContentHash: ContentHash([]byte(text)),
-				StartLine:   cur,
-				EndLine:     winEnd,
-				Text:        text,
-			})
+			if !appendChunk(i, cur, winEnd, text) {
+				break
+			}
 			if winEnd == end {
 				break
 			}
@@ -181,14 +219,18 @@ func buildFallbackChunks(filePath string, content []byte) []store.ChunkRecord {
 	}
 	lines := strings.Split(string(content), "\n")
 	var chunks []store.ChunkRecord
+	totalBytes := 0
 	const window = 80
 	const overlap = 10
 	for start := 1; start <= len(lines); start += window - overlap {
+		if len(chunks) >= maxChunksPerFile || totalBytes >= maxChunkBytesPerFile {
+			break
+		}
 		end := start + window - 1
 		if end > len(lines) {
 			end = len(lines)
 		}
-		part := strings.TrimSpace(strings.Join(lines[start-1:end], "\n"))
+		part := capChunkText(strings.TrimSpace(strings.Join(lines[start-1:end], "\n")))
 		if part != "" {
 			chunks = append(chunks, store.ChunkRecord{
 				FilePath:    filePath,
@@ -198,6 +240,7 @@ func buildFallbackChunks(filePath string, content []byte) []store.ChunkRecord {
 				EndLine:     end,
 				Text:        part,
 			})
+			totalBytes += len(part)
 		}
 		if end == len(lines) {
 			break
