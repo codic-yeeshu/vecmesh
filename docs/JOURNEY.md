@@ -88,3 +88,14 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
 * **Key files:** `internal/git/git.go`, `internal/ai/ai.go`, `internal/curated/notes.go`, `internal/store/intel.go`, `internal/sync/{intel,worker}.go`, `internal/mcp/server.go`, `internal/config/config.go`, `cmd/vecmesh/main.go`
 * **Why / Notes / Gotchas:**
   * Run with Cloudflare's `security-audit` skill (`diff-review/build-packet.cjs` + independent reviewer + `gate.cjs`). Biggest catch: ASCII `0x1e`/`0x1f` delimiters in `git log` can be spoofed by hostile commit subjects to inject `--output=...` flags into `git show`/`diff-tree`; NUL (`%x00`) + 40-char hex validation eliminates it completely.
+
+### 2026-12-23 — `m2-live-test-fixes` — Merge-Commit Diffs, `sync_status` Dims Mismatch, and HTTP Retries
+* **Milestone:** Milestone 2 (Live-Test Bug Fixes)
+* **What changed:**
+  * Fixed empty merge-commit summaries in `internal/git/git.go` (`CommitDiffSummary`) by passing `-m --first-parent` to both `git diff-tree` and `git show`.
+  * Fixed `sync_status` in `internal/mcp/server.go` to check `EmbeddingProvider`, `EmbeddingModel`, and `EmbeddingDims` together (instead of model-only) so dims-only changes (e.g., 1536 → 768 on `gemini-embedding-2`) surface the `MISMATCH` warning.
+  * Added 2 lightweight backoff retries (`500ms`, `1.5s`) in `internal/ai/ai.go` (`postJSON`) for transient HTTP/read errors, `429`, and `5xx` (failing fast on `ctx.Done()` and non-429 `3xx`/`4xx`).
+  * Added focused regression tests across `internal/git/git_test.go`, `internal/mcp/server_test.go`, and `internal/ai/ai_test.go`.
+* **Key files:** `internal/git/git.go`, `internal/git/git_test.go`, `internal/mcp/server.go`, `internal/mcp/server_test.go`, `internal/ai/ai.go`, `internal/ai/ai_test.go`
+* **Why / Notes / Gotchas:**
+  * Caught during live Gemini API testing: `git diff-tree` and `git show` suppress diff output on merge commits unless `-m` is specified, even when `FirstParentCommits` explicitly walks first-parent merges. Passing `-m --first-parent` diffs each merge commit cleanly against its first parent without duplicating output across parents.

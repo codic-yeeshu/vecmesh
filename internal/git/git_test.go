@@ -117,3 +117,40 @@ func TestNonInvasiveFetchStreamAndDrift(t *testing.T) {
 		t.Fatal("expected CommitDiffSummary to reject non-hex option-like SHA")
 	}
 }
+
+func TestCommitDiffSummaryMergeCommit(t *testing.T) {
+	ctx := context.Background()
+	work := t.TempDir()
+
+	runTestGit(t, work, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(work, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, work, "add", ".")
+	runTestGit(t, work, "commit", "-m", "initial")
+
+	runTestGit(t, work, "checkout", "-b", "feat/merge-test")
+	if err := os.WriteFile(filepath.Join(work, "billing.go"), []byte("package main\nfunc Charge() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, ".env.local"), []byte("API_KEY=topsecret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, work, "add", ".")
+	runTestGit(t, work, "commit", "-m", "add billing")
+
+	runTestGit(t, work, "checkout", "main")
+	runTestGit(t, work, "merge", "--no-ff", "-m", "Merge pull request #1 from feat/merge-test", "feat/merge-test")
+	mergeSHA := strings.TrimSpace(runTestGit(t, work, "rev-parse", "HEAD"))
+
+	changed, patch, err := CommitDiffSummary(ctx, work, mergeSHA, NewIgnoreFilter(nil), 4096)
+	if err != nil {
+		t.Fatalf("CommitDiffSummary on merge commit: %v", err)
+	}
+	if len(changed) != 1 || changed[0] != "billing.go" {
+		t.Fatalf("expected [billing.go] on merge commit, got %v", changed)
+	}
+	if !strings.Contains(patch, "func Charge()") || strings.Contains(patch, "topsecret") {
+		t.Fatalf("unexpected merge commit patch:\n%s", patch)
+	}
+}

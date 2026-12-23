@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
 	"testing"
+	"time"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -145,5 +147,58 @@ func TestOpenAIAndOllamaProviders(t *testing.T) {
 	c := defaultHTTPClient()
 	if err := c.CheckRedirect(nil, nil); err != http.ErrUseLastResponse {
 		t.Fatalf("expected CheckRedirect to return ErrUseLastResponse, got %v", err)
+	}
+}
+
+func TestPostJSONRetriesTransientErrors(t *testing.T) {
+	orig := retryBackoffs
+	retryBackoffs = []time.Duration{time.Millisecond, time.Millisecond}
+	defer func() { retryBackoffs = orig }()
+
+	ctx := context.Background()
+
+	// Network timeout -> 503 -> 200 succeeds on attempt 3.
+	attempts := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		switch attempts {
+		case 1:
+			return nil, errors.New("temporary i/o timeout")
+		case 2:
+			return jsonResponse(http.StatusServiceUnavailable, map[string]string{"error": "overloaded"}), nil
+		default:
+			return jsonResponse(http.StatusOK, map[string]string{"ok": "yes"}), nil
+		}
+	})}
+	var out map[string]string
+	if err := postJSON(ctx, client, "https://mock.local/test", nil, map[string]string{"a": "b"}, &out); err != nil {
+		t.Fatalf("expected retry success, got %v", err)
+	}
+	if attempts != 3 || out["ok"] != "yes" {
+		t.Fatalf("attempts=%d out=%v", attempts, out)
+	}
+
+	// 429 retries and succeeds on attempt 2.
+	attempts = 0
+	client429 := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		if attempts == 1 {
+			return jsonResponse(http.StatusTooManyRequests, map[string]string{"error": "rate limited"}), nil
+		}
+		return jsonResponse(http.StatusOK, map[string]string{"ok": "after429"}), nil
+	})}
+	out = nil
+	if err := postJSON(ctx, client429, "https://mock.local/test", nil, map[string]string{}, &out); err != nil || attempts != 2 || out["ok"] != "after429" {
+		t.Fatalf("429 retry failed: attempts=%d out=%v err=%v", attempts, out, err)
+	}
+
+	// 401 fails immediately without retrying.
+	attempts = 0
+	client401 := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		return jsonResponse(http.StatusUnauthorized, map[string]string{"error": "bad key"}), nil
+	})}
+	if err := postJSON(ctx, client401, "https://mock.local/test", nil, map[string]string{}, &out); err == nil || attempts != 1 {
+		t.Fatalf("expected immediate 401 failure without retries: attempts=%d err=%v", attempts, err)
 	}
 }

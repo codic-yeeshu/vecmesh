@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/codic-yeeshu/vecmesh/internal/config"
+	"github.com/codic-yeeshu/vecmesh/internal/store"
 	"github.com/codic-yeeshu/vecmesh/internal/sync"
 )
 
@@ -179,6 +180,40 @@ func TestMCPToolsEndToEndWithDriftFooter(t *testing.T) {
 	statusText := extractText(t, statusRes)
 	if !strings.Contains(statusText, "2 files") || !strings.Contains(statusText, "2 notes") || !strings.Contains(statusText, "cloud sync: `none`") {
 		t.Fatalf("unexpected sync_status output:\n%s", statusText)
+	}
+
+	// 6. sync_status flags dims-only mismatch on the same embedding model.
+	st, err := store.Open(ctx, config.RepoDBPath(home, "shop", "api"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecreateVecTable(ctx, "gemini", "gemini-embedding-2", 4); err != nil {
+		st.Close()
+		t.Fatal(err)
+	}
+	st.Close()
+
+	mc, err := config.LoadMachineConfig(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc.AI.EmbeddingProvider = "gemini"
+	mc.AI.EmbeddingModel = "gemini-embedding-2"
+	mc.AI.EmbeddingDims = 1536
+	if err := config.SaveMachineConfig(home, mc); err != nil {
+		t.Fatal(err)
+	}
+
+	mismatchRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "sync_status",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("sync_status mismatch check: %v", err)
+	}
+	mismatchText := extractText(t, mismatchRes)
+	if !strings.Contains(mismatchText, "MISMATCH with config gemini/gemini-embedding-2 dims=1536") {
+		t.Fatalf("expected dims mismatch warning in sync_status, got:\n%s", mismatchText)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -508,8 +509,13 @@ func (s *Server) handleSyncStatus(ctx context.Context, _ *mcp.CallToolRequest, i
 		vecStatus := "not initialized (FTS5-only)"
 		if stats.HasVecTable {
 			vecStatus = fmt.Sprintf("%d/%d chunks (%s/%s dims=%s)", stats.VecCount, stats.ChunkCount, stats.EmbeddingProvider, stats.EmbeddingModel, stats.EmbeddingDims)
-			if stats.EmbeddingModel != "" && mc.AI.EmbeddingModel != "" && stats.EmbeddingModel != mc.AI.EmbeddingModel {
-				vecStatus += fmt.Sprintf(" — MISMATCH with config %s (run `vecmesh reembed`)", mc.AI.EmbeddingModel)
+			if cfgProvider := strings.ToLower(strings.TrimSpace(mc.AI.EmbeddingProvider)); cfgProvider != "" && cfgProvider != "none" {
+				providerMismatch := stats.EmbeddingProvider != "" && stats.EmbeddingProvider != cfgProvider
+				modelMismatch := stats.EmbeddingModel != "" && mc.AI.EmbeddingModel != "" && stats.EmbeddingModel != mc.AI.EmbeddingModel
+				dimsMismatch := stats.EmbeddingDims != "" && mc.AI.EmbeddingDims > 0 && stats.EmbeddingDims != strconv.Itoa(mc.AI.EmbeddingDims)
+				if providerMismatch || modelMismatch || dimsMismatch {
+					vecStatus += fmt.Sprintf(" — MISMATCH with config %s/%s dims=%d (run `vecmesh reembed`)", cfgProvider, mc.AI.EmbeddingModel, mc.AI.EmbeddingDims)
+				}
 			}
 		}
 		fmt.Fprintf(&b, "- Vector index: %s\n", vecStatus)

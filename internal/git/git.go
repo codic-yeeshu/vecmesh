@@ -359,7 +359,7 @@ func CommitDiffSummary(ctx context.Context, repoPath, sha string, filter *Ignore
 	if maxBytes <= 0 {
 		maxBytes = 12 * 1024
 	}
-	filesOut, err := runGit(ctx, repoPath, "diff-tree", "-z", "--no-commit-id", "--name-only", "-r", "--root", sha)
+	filesOut, err := runGit(ctx, repoPath, "diff-tree", "-z", "--no-commit-id", "--name-only", "-r", "--root", "-m", "--first-parent", sha)
 	if err != nil {
 		return nil, "", fmt.Errorf("git diff-tree %s: %w", sha, err)
 	}
@@ -378,7 +378,7 @@ func CommitDiffSummary(ctx context.Context, repoPath, sha string, filter *Ignore
 		return nil, "", nil
 	}
 
-	args := append([]string{"-C", repoPath, "show", "--stat", "--patch", "--format=", sha, "--"}, allowed...)
+	args := append([]string{"-C", repoPath, "show", "-m", "--first-parent", "--stat", "--patch", "--format=", sha, "--"}, allowed...)
 	cmd := exec.CommandContext(ctx, "git", args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

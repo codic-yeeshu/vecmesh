@@ -123,41 +123,71 @@ func defaultHTTPClient() *http.Client {
 	}
 }
 
+// retryBackoffs controls delays between retry attempts for transient HTTP errors (timeouts, 429, 5xx).
+var retryBackoffs = []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}
+
 func postJSON(ctx context.Context, client *http.Client, endpoint string, headers map[string]string, reqBody, respBody any) error {
 	payload, err := json.Marshal(reqBody)
 	if err != nil {
 		return fmt.Errorf("marshal request: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return fmt.Errorf("build request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("http post %s: %w", endpoint, err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
-	if err != nil {
-		return fmt.Errorf("read response: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(body))
-		if len(msg) > 400 {
-			msg = msg[:400] + "..."
+	var lastErr error
+	for attempt := 0; attempt <= len(retryBackoffs); attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(retryBackoffs[attempt-1])
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
 		}
-		return fmt.Errorf("provider HTTP %d: %s", resp.StatusCode, msg)
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return fmt.Errorf("build request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = fmt.Errorf("http post %s: %w", endpoint, err)
+			if ctx.Err() != nil {
+				return lastErr
+			}
+			continue
+		}
+
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
+		resp.Body.Close()
+		if readErr != nil {
+			lastErr = fmt.Errorf("read response: %w", readErr)
+			if ctx.Err() != nil {
+				return lastErr
+			}
+			continue
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			msg := strings.TrimSpace(string(body))
+			if len(msg) > 400 {
+				msg = msg[:400] + "..."
+			}
+			lastErr = fmt.Errorf("provider HTTP %d: %s", resp.StatusCode, msg)
+			if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+				continue
+			}
+			return lastErr
+		}
+		if err := json.Unmarshal(body, respBody); err != nil {
+			return fmt.Errorf("decode response: %w", err)
+		}
+		return nil
 	}
-	if err := json.Unmarshal(body, respBody); err != nil {
-		return fmt.Errorf("decode response: %w", err)
-	}
-	return nil
+	return lastErr
 }
 
 // l2Normalize normalizes MRL-truncated embeddings so cosine and L2 rankings match in sqlite-vec.
