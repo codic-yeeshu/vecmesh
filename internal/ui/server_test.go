@@ -107,8 +107,8 @@ func TestUIServerRESTSecurityAndEmbeddedSPA(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/workspaces/demo/graph", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "POST /orders") {
-		t.Fatalf("GET graph missing link: %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "POST /orders") || strings.Contains(rec.Body.String(), `"features":null`) {
+		t.Fatalf("GET graph missing link or returned null features: %d %s", rec.Code, rec.Body.String())
 	}
 
 	// 7. Workspace config PUT toggles cloud provider cleanly.

@@ -292,11 +292,11 @@ export default function App() {
         <nav className="nav">
           <button className={tab === 'overview' ? 'active' : ''} onClick={() => setTab('overview')}>
             <span>Overview & Sync</span>
-            <span className="pill">{graph?.repos.length ?? 0}</span>
+            <span className="pill">{graph?.repos?.length ?? 0}</span>
           </button>
           <button className={tab === 'graph' ? 'active' : ''} onClick={() => setTab('graph')}>
             <span>Mesh Graph</span>
-            <span className="pill">{graph?.edges.length ?? 0}</span>
+            <span className="pill">{graph?.edges?.length ?? 0}</span>
           </button>
           <button className={tab === 'notes' ? 'active' : ''} onClick={() => setTab('notes')}>
             <span>Features & Notes</span>
@@ -323,7 +323,7 @@ export default function App() {
               <div>
                 <h2>Workspace: {activeWS || 'None'}</h2>
                 <div className="meta">
-                  Cloud Sync: <code>{graph?.sync_provider || 'none'}</code> · Cross-repo links: <strong>{graph?.edges.length ?? 0}</strong>
+                  Cloud Sync: <code>{graph?.sync_provider || 'none'}</code> · Cross-repo links: <strong>{graph?.edges?.length ?? 0}</strong>
                 </div>
               </div>
               <div className="actions">
@@ -532,7 +532,7 @@ export default function App() {
               {filteredNotes.length === 0 && <div className="meta">No notes match this filter.</div>}
             </div>
 
-            <h3 style={{ marginBottom: 10 }}>Synthesized Module Features ({graph?.features.length ?? 0})</h3>
+            <h3 style={{ marginBottom: 10 }}>Synthesized Module Features ({graph?.features?.length ?? 0})</h3>
             <div className="grid">
               {(graph?.features || []).map((f) => (
                 <div className="card" key={`${f.repo}:${f.id}`}>

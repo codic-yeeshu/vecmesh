@@ -170,6 +170,9 @@ func (s *Server) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if list == nil {
+		list = []string{}
+	}
 	mc, _ := config.LoadMachineConfig(s.home)
 	writeJSON(w, map[string]any{
 		"workspaces": list,
@@ -339,9 +342,9 @@ func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request, ws config.W
 	}
 
 	repos := make([]repoView, 0, len(ws.Repos))
-	var features []featureView
+	features := make([]featureView, 0)
 	for _, repo := range ws.Repos {
-		rv := repoView{Name: repo.Name, Path: repo.Path, Branch: repo.Branch, Role: repo.Role}
+		rv := repoView{Name: repo.Name, Path: repo.Path, Branch: repo.Branch, Role: repo.Role, Jobs: []store.SyncJob{}}
 		st, err := store.OpenReadOnly(ctx, config.RepoDBPath(s.home, ws.Name, repo.Name))
 		if err == nil {
 			if stats, err := st.Stats(ctx); err == nil {
@@ -361,7 +364,9 @@ func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request, ws config.W
 				rv.EmbeddingModel = stats.EmbeddingModel
 				rv.EmbeddingDims = stats.EmbeddingDims
 			}
-			rv.Jobs, _ = st.ListSyncJobs(ctx, 5)
+			if jobs, err := st.ListSyncJobs(ctx, 5); err == nil && jobs != nil {
+				rv.Jobs = jobs
+			}
 			if feats, err := st.FindFeatures(ctx, "", 30); err == nil {
 				for _, f := range feats {
 					features = append(features, featureView{
