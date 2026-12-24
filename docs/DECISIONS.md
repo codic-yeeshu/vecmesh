@@ -73,3 +73,11 @@ This file captures every major architectural decision made during the design of 
 * **Decision:** Make cloud sync toggleable per workspace (`none | s3 | r2 | gcs | minio`, default `none`), always compressed (`zstd`) and client-side encrypted (`age`). Store **derived snapshots** (`<repo>-<sha>.db.zst.age`, newest-SHA-wins) separately from **curated knowledge** (`notes.jsonl.age`, `links.jsonl.age`, merged by ID).
 * **Alternatives Rejected:** Pushing a single monolithic `.db` containing both derived index and curated notes, or continuous WAL streaming (Litestream).
 * **Why:** Splitting derived vs. curated state guarantees two machines syncing different commits or saving different findings never clobber each other's learned notes, and requires zero always-on replication daemon.
+
+---
+
+### ADR-011: Pure-Go Stdlib AWS SigV4 S3 Client + `klauspost/compress/zstd` + `filippo.io/age`
+* **Decision:** Implement the S3-compatible `StorageProvider` (`s3 | r2 | gcs | minio`) using ~150 lines of Go stdlib `net/http` + `AWS4-HMAC-SHA256` (SigV4) path-style requests instead of importing `aws-sdk-go-v2`, paired with `github.com/klauspost/compress/zstd` and `filippo.io/age` for real `zstd` compression and X25519 `age` client-side encryption.
+* **Alternatives Rejected:** Importing the full `aws-sdk-go-v2` + `aws-sdk-go-v2/service/s3` module graph (~20+ transitive packages) for 4 object operations (`Get`, `Put`, `Delete`), or shelling out to external `aws`/`age`/`zstd` binaries.
+* **Why:** VecMesh only needs single-object `GET`/`PUT`/`DELETE` against S3-compatible endpoints. Stdlib SigV4 works uniformly across AWS S3, Cloudflare R2, GCS S3-interop, and MinIO, keeps the single binary lean and fast to compile, blocks cross-origin redirects (`http.ErrUseLastResponse`), and enables 100% offline socket-free `http.RoundTripper` unit tests.
+* **Trade-off:** Multipart uploads (>5 GiB single-object S3 limit) are not needed for compact SQLite snapshots (bounded at 256 MiB); if multi-gigabyte snapshots are ever required, add multipart upload support later.

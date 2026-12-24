@@ -13,12 +13,14 @@ import (
 	"time"
 
 	"github.com/codic-yeeshu/vecmesh/internal/ai"
+	"github.com/codic-yeeshu/vecmesh/internal/cloud"
 	"github.com/codic-yeeshu/vecmesh/internal/config"
 	"github.com/codic-yeeshu/vecmesh/internal/curated"
 	mcpserver "github.com/codic-yeeshu/vecmesh/internal/mcp"
 	"github.com/codic-yeeshu/vecmesh/internal/mesh"
 	"github.com/codic-yeeshu/vecmesh/internal/store"
 	"github.com/codic-yeeshu/vecmesh/internal/sync"
+	"github.com/codic-yeeshu/vecmesh/internal/ui"
 )
 
 func main() {
@@ -54,6 +56,12 @@ func run(ctx context.Context, args []string) error {
 		return cmdReembed(ctx, home, args[1:])
 	case "link":
 		return cmdLink(ctx, home, args[1:])
+	case "push":
+		return cmdPush(ctx, home, args[1:])
+	case "pull":
+		return cmdPull(ctx, home, args[1:])
+	case "ui":
+		return cmdUI(ctx, home, args[1:])
 	case "config":
 		return cmdConfig(home, args[1:])
 	case "mcp":
@@ -291,7 +299,78 @@ func runSyncPipeline(ctx context.Context, home string, ws config.WorkspaceConfig
 	} else if rb.TotalEdges > 0 || len(ws.Repos) > 1 {
 		fmt.Printf("[mesh] workspace-links.db: %d cross-repo edges (%d auto, %d manual)\n", rb.TotalEdges, rb.AutoEdges, rb.ManualEdges)
 	}
+	if ws.Sync.AutoPush && ws.Sync.Provider != "" && ws.Sync.Provider != "none" {
+		if prov, err := cloud.NewProvider(ws.Sync); err == nil {
+			if pr, err := cloud.PushWorkspace(ctx, home, ws, prov); err != nil {
+				fmt.Fprintf(os.Stderr, "[cloud] auto_push skipped: %v\n", err)
+			} else {
+				fmt.Printf("[cloud] auto_push (%s): +%d snapshots, %d notes, %d links (%d bytes)\n",
+					prov.Name(), pr.SnapshotsUploaded, pr.NotesMerged, pr.LinksMerged, pr.BytesUploaded)
+			}
+		}
+	}
 	return nil
+}
+
+func cmdPush(ctx context.Context, home string, args []string) error {
+	fs := flag.NewFlagSet("push", flag.ContinueOnError)
+	wsName := fs.String("workspace", "", "workspace name")
+	if err := parseFlagsFlexible(fs, args); err != nil {
+		return err
+	}
+	cwd, _ := os.Getwd()
+	ws, _, err := config.ResolveWorkspace(home, *wsName, cwd)
+	if err != nil {
+		return err
+	}
+	prov, err := cloud.NewProvider(ws.Sync)
+	if err != nil {
+		return err
+	}
+	res, err := cloud.PushWorkspace(ctx, home, ws, prov)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Pushed workspace %q to %s (%s): +%d snapshots (%d skipped), %d notes merged, %d links merged (%d bytes)\n",
+		ws.Name, prov.Name(), ws.Sync.Bucket, res.SnapshotsUploaded, res.SnapshotsSkipped, res.NotesMerged, res.LinksMerged, res.BytesUploaded)
+	return nil
+}
+
+func cmdPull(ctx context.Context, home string, args []string) error {
+	fs := flag.NewFlagSet("pull", flag.ContinueOnError)
+	wsName := fs.String("workspace", "", "workspace name")
+	if err := parseFlagsFlexible(fs, args); err != nil {
+		return err
+	}
+	cwd, _ := os.Getwd()
+	ws, _, err := config.ResolveWorkspace(home, *wsName, cwd)
+	if err != nil {
+		return err
+	}
+	prov, err := cloud.NewProvider(ws.Sync)
+	if err != nil {
+		return err
+	}
+	res, err := cloud.PullWorkspace(ctx, home, ws, prov)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Pulled workspace %q from %s (%s): +%d snapshots restored (%d skipped), %d notes merged, %d links merged (%d bytes)\n",
+		ws.Name, prov.Name(), ws.Sync.Bucket, res.SnapshotsRestored, res.SnapshotsSkipped, res.NotesMerged, res.LinksMerged, res.BytesDownloaded)
+	return nil
+}
+
+func cmdUI(ctx context.Context, home string, args []string) error {
+	fs := flag.NewFlagSet("ui", flag.ContinueOnError)
+	addr := fs.String("addr", "127.0.0.1:7337", "localhost listen address (must be loopback)")
+	if err := parseFlagsFlexible(fs, args); err != nil {
+		return err
+	}
+	if err := ui.ValidateLoopbackAddr(*addr); err != nil {
+		return err
+	}
+	fmt.Printf("VecMesh Control Plane listening on http://%s (Ctrl-C to stop; 0 MB idle RAM when closed)\n", *addr)
+	return ui.New(home).ListenAndServe(ctx, *addr)
 }
 
 func cmdLink(ctx context.Context, home string, args []string) error {
@@ -417,12 +496,67 @@ func cmdConfig(home string, args []string) error {
 		fmt.Printf("  ai.openai_base_url:     %s\n", mc.AI.EffectiveOpenAIBaseURL())
 		fmt.Printf("  gemini_key_configured:  %v\n", mc.AI.EffectiveGeminiKey() != "")
 		fmt.Printf("  openai_key_configured:  %v\n", mc.AI.EffectiveOpenAIKey() != "")
+		cwd, _ := os.Getwd()
+		if ws, _, err := config.ResolveWorkspace(home, "", cwd); err == nil {
+			fmt.Printf("\nActive workspace sync (%s):\n", config.WorkspaceConfigPath(home, ws.Name))
+			fmt.Printf("  sync.provider:          %s\n", ws.Sync.Provider)
+			fmt.Printf("  sync.bucket:            %s\n", ws.Sync.Bucket)
+			fmt.Printf("  sync.endpoint:          %s\n", ws.Sync.Endpoint)
+			fmt.Printf("  sync.region:            %s\n", ws.Sync.Region)
+			fmt.Printf("  sync.prefix:            %s\n", ws.Sync.Prefix)
+			fmt.Printf("  sync.auto_push:         %v\n", ws.Sync.AutoPush)
+			fmt.Printf("  policy.daily_token_budget: %d\n", ws.Policy.DailyTokenBudget)
+		}
 		return nil
 	}
 	if args[0] != "set" || len(args) != 3 {
 		return errors.New("usage: vecmesh config [show | set <key> <value>]")
 	}
 	key, val := args[1], args[2]
+	if strings.HasPrefix(key, "sync.") || strings.HasPrefix(key, "policy.") {
+		cwd, _ := os.Getwd()
+		ws, _, err := config.ResolveWorkspace(home, "", cwd)
+		if err != nil {
+			return err
+		}
+		switch key {
+		case "sync.provider":
+			p := strings.ToLower(strings.TrimSpace(val))
+			switch p {
+			case "none", "s3", "r2", "gcs", "minio":
+				ws.Sync.Provider = p
+			default:
+				return fmt.Errorf("invalid sync.provider %q (supported: none, s3, r2, gcs, minio)", val)
+			}
+		case "sync.bucket":
+			ws.Sync.Bucket = strings.TrimSpace(val)
+		case "sync.endpoint":
+			ws.Sync.Endpoint = strings.TrimSpace(val)
+		case "sync.region":
+			ws.Sync.Region = strings.TrimSpace(val)
+		case "sync.prefix":
+			ws.Sync.Prefix = strings.TrimSpace(val)
+		case "sync.auto_push":
+			b, err := strconv.ParseBool(val)
+			if err != nil {
+				return fmt.Errorf("invalid sync.auto_push %q (use true or false)", val)
+			}
+			ws.Sync.AutoPush = b
+		case "policy.daily_token_budget":
+			n, err := strconv.Atoi(val)
+			if err != nil || n < 0 {
+				return fmt.Errorf("invalid policy.daily_token_budget %q", val)
+			}
+			ws.Policy.DailyTokenBudget = n
+		default:
+			return fmt.Errorf("unknown workspace config key %q", key)
+		}
+		if err := config.SaveWorkspace(home, ws); err != nil {
+			return err
+		}
+		fmt.Printf("Updated [%s] %s = %s\n", ws.Name, key, val)
+		return nil
+	}
 	switch key {
 	case "default_workspace":
 		mc.DefaultWorkspace = val
@@ -558,11 +692,26 @@ Commands:
       Persist a manual cross-repo link to curated/links.jsonl and rebuild
       workspace-links.db.
 
+  push [--workspace <ws>]
+      Snapshot repo DBs (VACUUM INTO -> zstd -> age), 3-way merge curated JSONL,
+      and upload to configured cloud storage (s3|r2|gcs|minio).
+
+  pull [--workspace <ws>]
+      Download & decrypt newest snapshots from cloud storage, 3-way merge
+      curated JSONL, and rebuild workspace-links.db.
+
+  ui [--addr 127.0.0.1:7337]
+      Launch the embedded React control plane on localhost (REST + SSE, zero Node.js required).
+
   config [show | set <key> <value>]
-      Inspect or update machine-local AI provider settings (~/.vecmesh/config.yaml).
-      Keys: ai.embedding_provider, ai.embedding_model, ai.embedding_dims,
-            ai.summarizer_provider, ai.summarizer_model, ai.ollama_host,
-            ai.openai_base_url, default_workspace
+      Inspect or update machine AI config (~/.vecmesh/config.yaml) or active
+      workspace cloud sync config (workspace.yaml).
+      Machine keys:   ai.embedding_provider, ai.embedding_model, ai.embedding_dims,
+                      ai.summarizer_provider, ai.summarizer_model, ai.ollama_host,
+                      ai.openai_base_url, default_workspace
+      Workspace keys: sync.provider (none|s3|r2|gcs|minio), sync.bucket,
+                      sync.endpoint, sync.region, sync.prefix, sync.auto_push,
+                      policy.daily_token_budget
 
   status [--workspace <ws>]
       Show workspace repos, indexed SHAs, AST/vector/feature/commit/note counts.

@@ -65,9 +65,9 @@ Build iteratively in 4 focused milestones. Each milestone produces a working, te
 **Goal:** Portable encrypted BYO cloud sync, lightweight visual control plane, and polished open-source single-binary distribution.
 
 ### Deliverables
-* [ ] Pluggable `StorageProvider` (`none | s3 | r2 | gcs | minio`) switchable anytime via `vecmesh config set`.
-* [ ] Snapshot pipeline (`VACUUM INTO` → `zstd` → `age` encryption) + `manifest.json` + 3-way ID merge for `curated/*.jsonl` (`vecmesh push` / `vecmesh pull`).
-* [ ] React + Vite control plane bundled via `//go:embed` (`vecmesh ui`):
+* [x] Pluggable `StorageProvider` (`none | s3 | r2 | gcs | minio`) switchable anytime via `vecmesh config set`.
+* [x] Snapshot pipeline (`VACUUM INTO` → `zstd` → `age` encryption) + `manifest.json` + 3-way ID merge for `curated/*.jsonl` (`vecmesh push` / `vecmesh pull`).
+* [x] React + Vite control plane bundled via `//go:embed` (`vecmesh ui`):
   * Live SSE sync monitor & job controls.
   * Interactive cross-repo dependency & contract graph.
   * Feature docs & `agent_notes` viewer/editor (`needs_review` triage).

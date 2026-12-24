@@ -190,6 +190,98 @@ func LoadLinks(path string, includeDeleted bool) ([]Link, error) {
 	return out, nil
 }
 
+// ParseLinksBytes parses JSONL bytes (e.g. decrypted from cloud storage) into validated merged links.
+func ParseLinksBytes(data []byte, includeDeleted bool) ([]Link, error) {
+	if len(data) > MaxLinksFileBytes {
+		return nil, fmt.Errorf("links payload exceeds maximum size of %d bytes", MaxLinksFileBytes)
+	}
+	byID := make(map[string]Link)
+	sc := bufio.NewScanner(strings.NewReader(string(data)))
+	sc.Buffer(make([]byte, 32*1024), MaxRecordBytes)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var l Link
+		if err := json.Unmarshal([]byte(line), &l); err != nil {
+			return nil, fmt.Errorf("parse links bytes: %w", err)
+		}
+		if l.ID == "" {
+			continue
+		}
+		if err := validateLink(&l, true); err != nil {
+			continue
+		}
+		prev, ok := byID[l.ID]
+		if !ok {
+			if len(byID) >= MaxActiveLinks {
+				continue
+			}
+			byID[l.ID] = l
+		} else if isNewerLink(l, prev) {
+			byID[l.ID] = l
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]Link, 0, len(byID))
+	for _, l := range byID {
+		if !includeDeleted && l.Deleted {
+			continue
+		}
+		out = append(out, l)
+	}
+	sortLinks(out)
+	return out, nil
+}
+
+// WriteLinksAtomic compacts and atomically replaces links.jsonl with 0600 permissions.
+func WriteLinksAtomic(path string, links []Link) ([]byte, error) {
+	merged := MergeLinks(links)
+	var b strings.Builder
+	for _, l := range merged {
+		if err := validateLink(&l, false); err != nil {
+			continue
+		}
+		line, err := json.Marshal(l)
+		if err != nil {
+			return nil, err
+		}
+		b.Write(line)
+		b.WriteByte('\n')
+	}
+	raw := []byte(b.String())
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".links-*.tmp")
+	if err != nil {
+		return nil, err
+	}
+	tmpName := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return nil, err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return nil, err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		return nil, err
+	}
+	return raw, nil
+}
+
 // MergeLinks folds multiple link streams deterministically (newest parsed UTC UpdatedAt wins per ID).
 func MergeLinks(streams ...[]Link) []Link {
 	byID := make(map[string]Link)

@@ -28,6 +28,9 @@ credentials.json
 # Local learning notes
 /learning/
 
+# Frontend dev dependencies (compiled bundle lives in internal/ui/dist)
+web/node_modules/
+
 # OS / Editor
 .DS_Store
 .idea/

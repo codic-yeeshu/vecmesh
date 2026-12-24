@@ -253,6 +253,19 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// VacuumInto writes a read-consistent, compacted single-file SQLite snapshot to dstPath (ADR-010).
+func (s *Store) VacuumInto(ctx context.Context, dstPath string) error {
+	if dstPath == "" {
+		return errors.New("vacuum destination path is required")
+	}
+	_ = os.Remove(dstPath)
+	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, dstPath); err != nil {
+		return fmt.Errorf("vacuum into %s: %w", dstPath, err)
+	}
+	_ = os.Chmod(dstPath, 0o600)
+	return nil
+}
+
 func (s *Store) DB() *sql.DB { return s.db }
 
 func sqliteDSN(dbPath string, readOnly bool) string {

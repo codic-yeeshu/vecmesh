@@ -83,8 +83,11 @@ type RepoConfig struct {
 }
 
 type SyncConfig struct {
-	Provider   string `yaml:"provider"` // none|s3|r2|gcs|minio
+	Provider   string `yaml:"provider"`             // none|s3|r2|gcs|minio
 	Bucket     string `yaml:"bucket,omitempty"`
+	Endpoint   string `yaml:"endpoint,omitempty"`   // custom S3-compatible endpoint (R2/MinIO/GCS)
+	Region     string `yaml:"region,omitempty"`     // S3 region (default us-east-1 or auto for R2/GCS)
+	Prefix     string `yaml:"prefix,omitempty"`     // optional bucket key prefix
 	Encryption string `yaml:"encryption,omitempty"` // age
 	AutoPush   bool   `yaml:"auto_push"`
 }
@@ -143,6 +146,10 @@ func ValidateSlug(label, s string) error {
 
 func MachineConfigPath(home string) string {
 	return filepath.Join(home, "config.yaml")
+}
+
+func IdentityKeyPath(home string) string {
+	return filepath.Join(home, "keys", "identity.age")
 }
 
 func WorkspaceDir(home, workspace string) string {
