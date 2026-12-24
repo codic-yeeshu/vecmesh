@@ -24,8 +24,8 @@ Start here to understand the entire project in minutes:
 
 ## Status
 
-**Phase:** Milestone 3 Complete (Multi-Repo Microservice Federation, Framework Contract Extractors & Lazy SQLite `ATTACH`).  
-Next up: **Milestone 4** — Configurable encrypted cloud sync (`s3`/`r2`/`gcs`/`minio`), embedded React UI (`vecmesh ui`), and GoReleaser distribution. See [docs/ROADMAP.md](./docs/ROADMAP.md).
+**Phase:** Milestone 4 Core Complete (Encrypted BYO Cloud Sync `s3|r2|gcs|minio` + Embedded React Control Plane `vecmesh ui`).  
+Next up: CI/CD & Distribution (GoReleaser + GitHub Actions + Homebrew tap). See [docs/ROADMAP.md](./docs/ROADMAP.md).
 
 ### Quick Start
 
@@ -38,6 +38,13 @@ export GEMINI_API_KEY="your-key"   # optional; omit or use ollama for 100% local
 ./bin/vecmesh sync --bg            # AST + contracts + workspace-links.db + background AI stages
 ./bin/vecmesh link web-app order-api --protocol http --detail "Checkout -> POST /api/orders"
 ./bin/vecmesh status
-./bin/vecmesh reembed              # swap embedding provider/model anytime from chunks.text
+./bin/vecmesh ui                   # open embedded React control plane at http://127.0.0.1:7337
 ./bin/vecmesh mcp                  # connect from your coding agent over stdio
+
+# Optional encrypted BYO cloud sync (zstd + age)
+./bin/vecmesh config set sync.provider r2
+./bin/vecmesh config set sync.bucket my-vecmesh-bucket
+./bin/vecmesh config set sync.endpoint https://<account>.r2.cloudflarestorage.com
+./bin/vecmesh push                 # push encrypted snapshots + 3-way merged curated JSONL
+./bin/vecmesh pull                 # restore on another machine (copy ~/.vecmesh/keys/identity.age)
 ```

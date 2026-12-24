@@ -125,3 +125,15 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
 * **Why / Notes / Gotchas:**
   * Pinned SQLite `ATTACH`/`DETACH` onto a single `*sql.Conn` (`s.db.Conn(ctx)`) because Go's `database/sql` connection pool could otherwise run `DETACH` on a different connection than `ATTACH`.
   * Added `handlerSymbolIndex` so route-registration lines like `r.POST("/api/orders/:id", CreateOrderHandler)` link the contract directly to `CreateOrderHandler` instead of the enclosing `SetupRoutes` wrapper, allowing cross-repo `trace_impact` to follow downstream calls cleanly into hop 2.
+
+### 2026-12-24 — `milestone-4` — Encrypted Cloud Sync (`zstd` + `age` + S3/R2/GCS/MinIO) & Embedded React Control Plane (`vecmesh ui`)
+* **Milestone:** Milestone 4 (Cloud Sync + Embedded UI; CI/CD & GoReleaser deferred to next PR)
+* **What changed:**
+  * Implemented `internal/cloud` (`crypto.go`, `provider.go`, `sync.go`, `cloud_test.go`): local X25519 `age` key management (`~/.vecmesh/keys/identity.age`, `0600`), `zstd` + `age` snapshot compression/encryption with 256 MiB decompression-bomb cap, pure-Go stdlib AWS SigV4 (`AWS4-HMAC-SHA256`) S3-compatible provider (`none | s3 | r2 | gcs | minio`, redirect-blocked), `VACUUM INTO` snapshot export, SHA-256 manifest verification, and deterministic 3-way ID merge for `curated/notes.jsonl.age` & `curated/links.jsonl.age`.
+  * Built the React + TypeScript + Vite control plane under `web/` compiling to `internal/ui/dist/` (74 KB gzipped) embedded into the single Go binary via `//go:embed all:dist` (`internal/ui/embed.go`).
+  * Implemented localhost-only REST + SSE server (`internal/ui/server.go`, `server_test.go`) with loopback bind enforcement, cross-origin CSRF protection, bounded JSON decoding, live SSE sync/push/pull streaming, interactive SVG mesh graph, `needs_review` notes triage, and workspace/machine settings (masking API keys).
+  * Added `vecmesh push`, `vecmesh pull`, `vecmesh ui [--addr 127.0.0.1:7337]`, `vecmesh config set sync.<key> <value>`, and optional `auto_push` in `cmd/vecmesh/main.go`, plus `ADR-011` in `docs/DECISIONS.md`.
+* **Key files:** `internal/cloud/{crypto,provider,sync,cloud_test}.go`, `internal/ui/{embed,server,server_test}.go`, `internal/ui/dist/`, `web/`, `internal/config/config.go`, `internal/store/store.go`, `internal/curated/{notes,links}.go`, `cmd/vecmesh/main.go`, `docs/DECISIONS.md`
+* **Why / Notes / Gotchas:**
+  * Used pure Go stdlib AWS SigV4 instead of `aws-sdk-go-v2` (ADR-011), keeping the dependency graph small (`filippo.io/age` + `klauspost/compress` only) and enabling offline socket-free `RoundTripper` tests.
+  * Pulling `filippo.io/age` also bumped indirect `golang.org/x/sys` from `v0.41.0` to `v0.47.0`, closing the earlier unreachable `GO-2026-5024` advisory.

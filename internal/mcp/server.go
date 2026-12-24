@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	Version            = "0.3.0"
+	Version            = "0.4.0"
 	maxEmbedQueryBytes = 2000
 	maxDisplayBytes    = 2048
 )

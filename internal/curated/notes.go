@@ -194,6 +194,98 @@ func LoadNotes(path string, includeDeleted bool) ([]Note, error) {
 	return out, nil
 }
 
+// ParseNotesBytes parses JSONL bytes (e.g. decrypted from cloud storage) into validated merged notes.
+func ParseNotesBytes(data []byte, includeDeleted bool) ([]Note, error) {
+	if len(data) > MaxNotesFileBytes {
+		return nil, fmt.Errorf("notes payload exceeds maximum size of %d bytes", MaxNotesFileBytes)
+	}
+	byID := make(map[string]Note)
+	sc := bufio.NewScanner(strings.NewReader(string(data)))
+	sc.Buffer(make([]byte, 32*1024), MaxRecordBytes)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var n Note
+		if err := json.Unmarshal([]byte(line), &n); err != nil {
+			return nil, fmt.Errorf("parse notes bytes: %w", err)
+		}
+		if n.ID == "" {
+			continue
+		}
+		if err := validateNoteBounds(&n, true); err != nil {
+			continue
+		}
+		prev, ok := byID[n.ID]
+		if !ok {
+			if len(byID) >= MaxActiveNotes {
+				continue
+			}
+			byID[n.ID] = n
+		} else if isNewer(n, prev) {
+			byID[n.ID] = n
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]Note, 0, len(byID))
+	for _, n := range byID {
+		if !includeDeleted && n.Deleted {
+			continue
+		}
+		out = append(out, n)
+	}
+	sortNotes(out)
+	return out, nil
+}
+
+// WriteNotesAtomic compacts and atomically replaces notes.jsonl with 0600 permissions.
+func WriteNotesAtomic(path string, notes []Note) ([]byte, error) {
+	merged := MergeNotes(notes)
+	var b strings.Builder
+	for _, n := range merged {
+		if err := validateNoteBounds(&n, false); err != nil {
+			continue
+		}
+		line, err := json.Marshal(n)
+		if err != nil {
+			return nil, err
+		}
+		b.Write(line)
+		b.WriteByte('\n')
+	}
+	raw := []byte(b.String())
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".notes-*.tmp")
+	if err != nil {
+		return nil, err
+	}
+	tmpName := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return nil, err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return nil, err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		return nil, err
+	}
+	return raw, nil
+}
+
 // MergeNotes folds multiple note streams deterministically: newest parsed UTC UpdatedAt wins per ID
 // (with tombstone tie-breaking so deletes never resurrect).
 func MergeNotes(streams ...[]Note) []Note {
