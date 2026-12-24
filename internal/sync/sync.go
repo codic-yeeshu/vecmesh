@@ -29,6 +29,7 @@ type Result struct {
 	FilesDeleted int
 	Symbols      int
 	Chunks       int
+	Contracts    int
 	StaleNotes   int
 	Duration     time.Duration
 }
@@ -202,12 +203,13 @@ func SyncRepo(ctx context.Context, home, wsName string, repo config.RepoConfig, 
 				SizeBytes:     len(content),
 				LastCommitSHA: target.SHA,
 			}
-			if err := tx.ReplaceFile(ctx, frec, extracted.Symbols, extracted.Edges, extracted.Chunks); err != nil {
+			if err := tx.ReplaceFileWithContracts(ctx, frec, extracted.Symbols, extracted.Edges, extracted.Chunks, extracted.Contracts); err != nil {
 				return err
 			}
 			res.FilesIndexed++
 			res.Symbols += len(extracted.Symbols)
 			res.Chunks += len(extracted.Chunks)
+			res.Contracts += len(extracted.Contracts)
 			inBatch++
 
 			if inBatch >= batchCommitSize {

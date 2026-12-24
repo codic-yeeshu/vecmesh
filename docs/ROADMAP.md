@@ -46,14 +46,14 @@ Build iteratively in 4 focused milestones. Each milestone produces a working, te
 **Goal:** Connect frontend, backend, and microservices inside a workspace so agents trace end-to-end cross-service impact seamlessly.
 
 ### Deliverables
-* [ ] Pluggable `ContractExtractor` implementations:
+* [x] Pluggable `ContractExtractor` implementations:
   * **TS/JS:** React, Next.js (App/Pages Router & Server Actions), Express, Fastify, NestJS, `fetch`/`axios`/tRPC.
   * **Go:** `net/http`, Gin, Echo, Chi, `http.Client`, gRPC.
   * **Python:** Django (`urls.py`/DRF), FastAPI, Flask, `requests`/`httpx`/Celery/Kafka.
   * **Specs:** OpenAPI/Swagger, Protobuf, GraphQL, SQL/Prisma schemas.
-* [ ] Path normalizer (`/orders/${id}` ↔ `/orders/:id` ↔ `/orders/{id}` → `/orders/{param}`) + `workspace.yaml` `base_url_map` hints.
-* [ ] `workspace-links.db` builder + `curated/links.jsonl` + `link_repos` & `get_workspace_overview` MCP tools.
-* [ ] Lazy SQLite `ATTACH DATABASE` traversal inside `trace_impact(cross_repo=true)` and `search_context(include_linked=true)`.
+* [x] Path normalizer (`/orders/${id}` ↔ `/orders/:id` ↔ `/orders/{id}` → `/orders/{param}`) + `workspace.yaml` `base_url_map` hints.
+* [x] `workspace-links.db` builder + `curated/links.jsonl` + `link_repos` & `get_workspace_overview` MCP tools.
+* [x] Lazy SQLite `ATTACH DATABASE` traversal inside `trace_impact(cross_repo=true)` and `search_context(include_linked=true)`.
 
 ### Definition of Done
 * An agent inside a frontend repo can trace an API call across into the backend route handler and downstream microservice consumer in one `trace_impact` call.

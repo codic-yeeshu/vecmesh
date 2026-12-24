@@ -18,16 +18,17 @@ import (
 	"github.com/codic-yeeshu/vecmesh/internal/curated"
 	"github.com/codic-yeeshu/vecmesh/internal/extract"
 	"github.com/codic-yeeshu/vecmesh/internal/git"
+	"github.com/codic-yeeshu/vecmesh/internal/mesh"
 	"github.com/codic-yeeshu/vecmesh/internal/store"
 )
 
 const (
-	Version            = "0.2.0"
+	Version            = "0.3.0"
 	maxEmbedQueryBytes = 2000
 	maxDisplayBytes    = 2048
 )
 
-const serverInstructions = "VecMesh indexes origin/main (not uncommitted local edits) into a fast AST call graph, FTS5 + sqlite-vec hybrid search, feature summaries, and self-healing agent findings. Prefer search_context, trace_impact, and get_feature before broad grep/find scans, and call save_finding to persist verified non-obvious discoveries pinned to files. Always check the [vecmesh] footer at the bottom of each response: if it reports STALE ON DISK files, read those live files from disk before relying on indexed snippets or editing."
+const serverInstructions = "VecMesh indexes origin/main (not uncommitted local edits) into a fast AST call graph, FTS5 + sqlite-vec hybrid search, cross-repo service contracts (workspace-links.db), feature summaries, and self-healing agent findings. Prefer get_workspace_overview, search_context (with include_linked=true for cross-repo queries), trace_impact (with cross_repo=true for microservice blast radius), and get_feature before broad grep/find scans. Call save_finding to persist verified file-pinned discoveries and link_repos to declare manual cross-repo links. Always check the [vecmesh] footer at the bottom of each response: if it reports STALE ON DISK files, read those live files from disk before relying on indexed snippets or editing."
 
 type Server struct {
 	home        string
@@ -64,15 +65,28 @@ func (s *Server) addQueryTokens(n int) {
 }
 
 type SearchContextInput struct {
-	Query string `json:"query" jsonschema:"Keyword, symbol, or semantic query to search in the indexed codebase"`
-	Repo  string `json:"repo,omitempty" jsonschema:"Optional repository name inside the workspace; defaults to current repo or all repos"`
-	Limit int    `json:"limit,omitempty" jsonschema:"Maximum number of results to return (default 10, max 50)"`
+	Query         string `json:"query" jsonschema:"Keyword, symbol, or semantic query to search in the indexed codebase"`
+	Repo          string `json:"repo,omitempty" jsonschema:"Optional repository name inside the workspace; defaults to current repo or all repos"`
+	IncludeLinked bool   `json:"include_linked,omitempty" jsonschema:"When true, also search directly linked peer repositories from workspace-links.db"`
+	Limit         int    `json:"limit,omitempty" jsonschema:"Maximum number of results to return (default 10, max 50)"`
 }
 
 type TraceImpactInput struct {
 	SymbolOrFile string `json:"symbol_or_file" jsonschema:"Symbol name, qualified name, or repository-relative file path to trace"`
 	Repo         string `json:"repo,omitempty" jsonschema:"Repository name inside the workspace; defaults to current repo or sole repo"`
 	Depth        int    `json:"depth,omitempty" jsonschema:"Maximum call-graph hop depth (default 2, max 5)"`
+	CrossRepo    bool   `json:"cross_repo,omitempty" jsonschema:"When true, lazily ATTACH linked repo DBs via workspace-links.db to trace cross-service API/queue/RPC impact"`
+}
+
+type GetWorkspaceOverviewInput struct {
+	Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace name; defaults to active workspace"`
+}
+
+type LinkReposInput struct {
+	SrcRepo  string `json:"src_repo" jsonschema:"Source/caller repository name registered in the workspace"`
+	DstRepo  string `json:"dst_repo" jsonschema:"Destination/provider repository name registered in the workspace"`
+	Protocol string `json:"protocol" jsonschema:"Protocol: http, graphql, grpc, queue, db, package, rpc, event, or other"`
+	Detail   string `json:"detail" jsonschema:"Concise description of the link (e.g. 'POST /api/orders/{param} -> OrderHandler')"`
 }
 
 type GetFeatureInput struct {
@@ -106,13 +120,18 @@ func (s *Server) Build() *mcp.Server {
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_workspace_overview",
+		Description: "Return all repositories in the workspace, their roles, indexed SHAs, contract counts, and cross-repo connections from workspace-links.db.",
+	}, s.handleGetWorkspaceOverview)
+
+	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "search_context",
-		Description: "Hybrid search (FTS5 BM25 + sqlite-vec RRF, with automatic FTS5 fallback) across indexed origin/main symbols, chunks, features, and verified agent notes. Prefer this before broad grep scans.",
+		Description: "Hybrid search (FTS5 BM25 + sqlite-vec RRF, with automatic FTS5 fallback) across indexed origin/main symbols, chunks, features, and verified agent notes. Set include_linked=true to also search directly linked peer repos.",
 	}, s.handleSearchContext)
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "trace_impact",
-		Description: "Trace multi-hop upstream callers (blast radius) and downstream callees for a symbol or file before refactoring. Check the [vecmesh] footer for locally modified files.",
+		Description: "Trace multi-hop upstream callers (blast radius) and downstream callees for a symbol or file before refactoring. Set cross_repo=true to trace across microservice boundaries via lazy SQLite ATTACH.",
 	}, s.handleTraceImpact)
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -124,6 +143,11 @@ func (s *Server) Build() *mcp.Server {
 		Name:        "save_finding",
 		Description: "Persist a verified non-obvious codebase discovery pinned to file content hashes in curated/notes.jsonl so future sessions inherit it and sync flags it needs_review if those files change.",
 	}, s.handleSaveFinding)
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "link_repos",
+		Description: "Persist a chat-declared cross-repo link to curated/links.jsonl and refresh workspace-links.db so cross-repo search and impact traces traverse it.",
+	}, s.handleLinkRepos)
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "sync_status",
@@ -148,6 +172,9 @@ func (s *Server) handleSearchContext(ctx context.Context, _ *mcp.CallToolRequest
 	repos, err := selectRepos(ws, in.Repo, cwdRepo, true)
 	if err != nil {
 		return nil, nil, err
+	}
+	if in.IncludeLinked {
+		repos = s.expandLinkedRepos(ctx, ws, repos)
 	}
 
 	limit := in.Limit
@@ -349,8 +376,349 @@ func (s *Server) handleTraceImpact(ctx context.Context, _ *mcp.CallToolRequest, 
 		}
 	}
 
-	appendFooters(&b, []string{formatDriftFooter(ctx, repo, sha)})
+	footers := []string{formatDriftFooter(ctx, repo, sha)}
+	if in.CrossRepo && len(imp.Targets) > 0 {
+		crossFooters := s.appendCrossRepoImpact(ctx, &b, ws, repo, st, imp, in.Depth)
+		footers = append(footers, crossFooters...)
+	}
+
+	appendFooters(&b, footers)
 	return textResult(b.String()), nil, nil
+}
+
+func (s *Server) expandLinkedRepos(ctx context.Context, ws config.WorkspaceConfig, base []config.RepoConfig) []config.RepoConfig {
+	ls, err := mesh.OpenReadOnly(ctx, config.WorkspaceLinksDBPath(s.home, ws.Name))
+	if err != nil {
+		return base
+	}
+	defer ls.Close()
+
+	seen := make(map[string]bool, len(base))
+	out := make([]config.RepoConfig, 0, len(base))
+	for _, r := range base {
+		seen[r.Name] = true
+		out = append(out, r)
+	}
+	for _, r := range base {
+		neighbors, err := ls.LinkedRepos(ctx, r.Name)
+		if err != nil {
+			continue
+		}
+		for _, nb := range neighbors {
+			if seen[nb] {
+				continue
+			}
+			if nr, ok := ws.FindRepo(nb); ok {
+				seen[nb] = true
+				out = append(out, nr)
+			}
+		}
+	}
+	return out
+}
+
+func (s *Server) appendCrossRepoImpact(ctx context.Context, b *strings.Builder, ws config.WorkspaceConfig, startRepo config.RepoConfig, startStore *store.Store, imp store.ImpactResult, depth int) []string {
+	ls, err := mesh.OpenReadOnly(ctx, config.WorkspaceLinksDBPath(s.home, ws.Name))
+	if err != nil {
+		b.WriteString("\n### Cross-Repo Impact\n- *(no workspace-links.db built yet — run `vecmesh sync` or `link_repos`)*\n")
+		return nil
+	}
+	defer ls.Close()
+
+	// Collect all local symbols & files touched by this trace to match service contracts.
+	var symIDs []int64
+	fileSet := make(map[string]bool)
+	for _, t := range imp.Targets {
+		symIDs = append(symIDs, t.ID)
+		fileSet[t.FilePath] = true
+	}
+	for _, c := range imp.Callees {
+		symIDs = append(symIDs, c.SymbolID)
+		fileSet[c.FilePath] = true
+	}
+	for _, c := range imp.Callers {
+		symIDs = append(symIDs, c.SymbolID)
+		fileSet[c.FilePath] = true
+	}
+	files := make([]string, 0, len(fileSet))
+	for f := range fileSet {
+		files = append(files, f)
+	}
+
+	localContracts, _ := startStore.ContractsForScope(ctx, symIDs, files)
+	contractIDs := make(map[int64]bool, len(localContracts))
+	for _, c := range localContracts {
+		contractIDs[c.ID] = true
+	}
+
+	outbound, inbound, err := ls.EdgesForRepo(ctx, startRepo.Name)
+	if err != nil {
+		return nil
+	}
+
+	var matchedOut, matchedIn, manualEdges []mesh.CrossEdge
+	for _, e := range outbound {
+		if e.SrcContractID == 0 {
+			manualEdges = append(manualEdges, e)
+		} else if contractIDs[e.SrcContractID] {
+			matchedOut = append(matchedOut, e)
+		}
+	}
+	for _, e := range inbound {
+		if e.DstContractID == 0 {
+			manualEdges = append(manualEdges, e)
+		} else if contractIDs[e.DstContractID] {
+			matchedIn = append(matchedIn, e)
+		}
+	}
+
+	b.WriteString("\n### Cross-Repo Impact (via lazy SQLite ATTACH)\n")
+	if len(matchedOut) == 0 && len(matchedIn) == 0 && len(manualEdges) == 0 {
+		b.WriteString("- *(no cross-repo contract edges matched the traced symbols/files)*\n")
+		return nil
+	}
+
+	var footers []string
+	footerSeen := map[string]bool{startRepo.Name: true}
+	addFooter := func(repoName, sha string) {
+		if footerSeen[repoName] {
+			return
+		}
+		if r, ok := ws.FindRepo(repoName); ok {
+			footerSeen[repoName] = true
+			footers = append(footers, formatDriftFooter(ctx, r, sha))
+		}
+	}
+
+	attachDepth := depth
+	if attachDepth <= 0 {
+		attachDepth = 2
+	}
+	if attachDepth > 3 {
+		attachDepth = 3
+	}
+
+	const maxAttachHops = 8
+	attachCount := 0
+	visitedEdge := make(map[string]bool)
+
+	traceHop := func(e mesh.CrossEdge, dir string, hopNum int) []mesh.CrossEdge {
+		if visitedEdge[e.ID] || attachCount >= maxAttachHops {
+			return nil
+		}
+		visitedEdge[e.ID] = true
+
+		peerName := e.DstRepo
+		peerContractID := e.DstContractID
+		arrow := "→"
+		if dir == "inbound" {
+			peerName = e.SrcRepo
+			peerContractID = e.SrcContractID
+			arrow = "←"
+		}
+		fmt.Fprintf(b, "- [cross-hop %d %s] `%s` %s **`%s`** [%s/%s]: %s\n",
+			hopNum, dir, e.SrcRepo, arrow, peerName, e.Protocol, e.Confidence, e.Detail)
+
+		if peerContractID <= 0 {
+			return nil
+		}
+		peerDB := config.RepoDBPath(s.home, ws.Name, peerName)
+		attachCount++
+		alias := fmt.Sprintf("peer_%d", attachCount)
+		tr, err := startStore.TraceAttachedContract(ctx, peerDB, alias, peerContractID, attachDepth)
+		if err != nil {
+			return nil
+		}
+		addFooter(peerName, tr.LastSHA)
+		if tr.Target != nil {
+			fmt.Fprintf(b, "  - Handler/Symbol in `%s`: **%s** (%s) — `%s:%d-%d`\n",
+				peerName, tr.Target.Qualified, tr.Target.Kind, tr.Target.FilePath, tr.Target.StartLine, tr.Target.EndLine)
+		} else if tr.Contract != nil {
+			fmt.Fprintf(b, "  - Contract in `%s`: `%s:%d` (`%s %s`)\n",
+				peerName, tr.Contract.FilePath, tr.Contract.Line, tr.Contract.Method, tr.Contract.NormalizedTarget)
+		}
+		if dir == "outbound" {
+			for i, c := range tr.Callees {
+				if i >= 8 {
+					break
+				}
+				fmt.Fprintf(b, "  - Downstream in `%s` [hop %d]: **%s** (`%s:%d-%d`)\n",
+					peerName, c.Depth, c.Qualified, c.FilePath, c.StartLine, c.EndLine)
+			}
+		} else {
+			for i, c := range tr.Callers {
+				if i >= 8 {
+					break
+				}
+				fmt.Fprintf(b, "  - Upstream in `%s` [hop %d]: **%s** (`%s:%d`)\n",
+					peerName, c.Depth, c.Qualified, c.FilePath, c.CallLine)
+			}
+		}
+
+		// Second cross-service hop (e.g. frontend -> order-api -> billing-svc) on outbound traces.
+		if dir == "outbound" && hopNum == 1 && attachCount < maxAttachHops {
+			peerStore, err := store.OpenReadOnly(ctx, peerDB)
+			if err != nil {
+				return nil
+			}
+			var pSyms []int64
+			pFiles := make(map[string]bool)
+			if tr.Target != nil {
+				pSyms = append(pSyms, tr.Target.ID)
+				pFiles[tr.Target.FilePath] = true
+			}
+			if tr.Contract != nil {
+				pFiles[tr.Contract.FilePath] = true
+			}
+			for _, c := range tr.Callees {
+				pSyms = append(pSyms, c.SymbolID)
+				pFiles[c.FilePath] = true
+			}
+			pfList := make([]string, 0, len(pFiles))
+			for f := range pFiles {
+				pfList = append(pfList, f)
+			}
+			pContracts, _ := peerStore.ContractsForScope(ctx, pSyms, pfList)
+			peerStore.Close()
+
+			pCIDs := make(map[int64]bool, len(pContracts))
+			for _, pc := range pContracts {
+				if pc.Direction == "consumes" {
+					pCIDs[pc.ID] = true
+				}
+			}
+			nextOut, _, _ := ls.EdgesForRepo(ctx, peerName)
+			var next []mesh.CrossEdge
+			for _, ne := range nextOut {
+				if ne.DstRepo != startRepo.Name && pCIDs[ne.SrcContractID] {
+					next = append(next, ne)
+				}
+			}
+			return next
+		}
+		return nil
+	}
+
+	var hop2Queue []mesh.CrossEdge
+	for _, e := range matchedOut {
+		hop2Queue = append(hop2Queue, traceHop(e, "outbound", 1)...)
+	}
+	for _, e := range hop2Queue {
+		traceHop(e, "outbound", 2)
+	}
+	for _, e := range matchedIn {
+		traceHop(e, "inbound", 1)
+	}
+	for _, e := range manualEdges {
+		if visitedEdge[e.ID] {
+			continue
+		}
+		fmt.Fprintf(b, "- [manual link] `%s` → `%s` [%s]: %s\n", e.SrcRepo, e.DstRepo, e.Protocol, capDisplay(e.Detail))
+	}
+
+	return footers
+}
+
+func (s *Server) handleGetWorkspaceOverview(ctx context.Context, _ *mcp.CallToolRequest, in GetWorkspaceOverviewInput) (*mcp.CallToolResult, any, error) {
+	wsName := s.workspace
+	if wsName != "" {
+		if req := strings.TrimSpace(in.Workspace); req != "" && req != wsName {
+			return nil, nil, fmt.Errorf("server is pinned to workspace %q", wsName)
+		}
+	} else {
+		wsName = in.Workspace
+	}
+	ws, _, err := config.ResolveWorkspace(s.home, wsName, s.cwd)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "## Workspace Overview: `%s`\n\n", ws.Name)
+	if len(ws.Repos) == 0 {
+		b.WriteString("No repositories registered. Run `vecmesh add <path>`.\n")
+		return textResult(b.String()), nil, nil
+	}
+
+	b.WriteString("### Repositories\n")
+	var footers []string
+	for _, repo := range ws.Repos {
+		role := repo.Role
+		if role == "" {
+			role = "*(no role set)*"
+		}
+		st, err := store.OpenReadOnly(ctx, config.RepoDBPath(s.home, ws.Name, repo.Name))
+		if err != nil {
+			fmt.Fprintf(&b, "- **%s** (`%s`) — %s *(not indexed yet)*\n", repo.Name, repo.Branch, role)
+			continue
+		}
+		stats, statsErr := st.Stats(ctx)
+		st.Close()
+		if statsErr != nil {
+			fmt.Fprintf(&b, "- **%s** (`%s`) — %s *(stats error)*\n", repo.Name, repo.Branch, role)
+			continue
+		}
+		fmt.Fprintf(&b, "- **%s** (`%s@%s`) — %s | files=%d, syms=%d, contracts=%d, features=%d, notes=%d\n",
+			repo.Name, repo.Branch, shortOrNone(stats.LastASTSHA), role,
+			stats.FileCount, stats.SymbolCount, stats.ContractCount, stats.FeatureCount, stats.NoteCount)
+		footers = append(footers, formatDriftFooter(ctx, repo, stats.LastASTSHA))
+	}
+
+	b.WriteString("\n### Cross-Repo Connections (`workspace-links.db`)\n")
+	if ls, err := mesh.OpenReadOnly(ctx, config.WorkspaceLinksDBPath(s.home, ws.Name)); err == nil {
+		edges, _ := ls.ListCrossEdges(ctx)
+		ls.Close()
+		if len(edges) == 0 {
+			b.WriteString("- *(no cross-repo links yet — run `vecmesh sync` or call `link_repos`)*\n")
+		} else {
+			for i, e := range edges {
+				if i >= 50 {
+					fmt.Fprintf(&b, "- ... (%d more edges)\n", len(edges)-i)
+					break
+				}
+				fmt.Fprintf(&b, "- `%s` → `%s` [%s, %s/%s]: %s\n",
+					e.SrcRepo, e.DstRepo, e.Protocol, e.Confidence, e.Source, capDisplay(e.Detail))
+			}
+		}
+	} else {
+		b.WriteString("- *(workspace-links.db not built yet — run `vecmesh sync`)*\n")
+	}
+
+	appendFooters(&b, footers)
+	return textResult(b.String()), nil, nil
+}
+
+func (s *Server) handleLinkRepos(ctx context.Context, _ *mcp.CallToolRequest, in LinkReposInput) (*mcp.CallToolResult, any, error) {
+	ws, _, err := config.ResolveWorkspace(s.home, s.workspace, s.cwd)
+	if err != nil {
+		return nil, nil, err
+	}
+	src := strings.TrimSpace(in.SrcRepo)
+	dst := strings.TrimSpace(in.DstRepo)
+	if _, ok := ws.FindRepo(src); !ok {
+		return nil, nil, fmt.Errorf("src_repo %q not found in workspace %q", src, ws.Name)
+	}
+	if _, ok := ws.FindRepo(dst); !ok {
+		return nil, nil, fmt.Errorf("dst_repo %q not found in workspace %q", dst, ws.Name)
+	}
+
+	link, err := curated.AppendLink(config.CuratedLinksPath(s.home, ws.Name), curated.Link{
+		SrcRepo:  src,
+		DstRepo:  dst,
+		Protocol: in.Protocol,
+		Detail:   in.Detail,
+		Source:   "chat",
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	rb, err := mesh.RebuildWorkspaceLinks(ctx, s.home, ws)
+	if err != nil {
+		return nil, nil, fmt.Errorf("rebuild workspace-links.db: %w", err)
+	}
+	msg := fmt.Sprintf("Saved cross-repo link `%s`: `%s` → `%s` [%s] (%s).\nWorkspace mesh now has %d cross-repo edges (%d auto, %d manual).\n",
+		link.ID, link.SrcRepo, link.DstRepo, link.Protocol, link.Detail, rb.TotalEdges, rb.AutoEdges, rb.ManualEdges)
+	return textResult(msg), nil, nil
 }
 
 func (s *Server) handleGetFeature(ctx context.Context, _ *mcp.CallToolRequest, in GetFeatureInput) (*mcp.CallToolResult, any, error) {
@@ -562,8 +930,8 @@ func (s *Server) handleSyncStatus(ctx context.Context, _ *mcp.CallToolRequest, i
 			continue
 		}
 		fmt.Fprintf(&b, "- `last_ast_sha`: `%s` | `last_summary_sha`: `%s`\n", shortOrNone(stats.LastASTSHA), shortOrNone(stats.LastSummarySHA))
-		fmt.Fprintf(&b, "- Indexed: %d files, %d symbols, %d edges (%d resolved), %d chunks\n",
-			stats.FileCount, stats.SymbolCount, stats.EdgeCount, stats.ResolvedEdges, stats.ChunkCount)
+		fmt.Fprintf(&b, "- Indexed: %d files, %d symbols, %d edges (%d resolved), %d chunks, %d contracts\n",
+			stats.FileCount, stats.SymbolCount, stats.EdgeCount, stats.ResolvedEdges, stats.ChunkCount, stats.ContractCount)
 		fmt.Fprintf(&b, "- Memory: %d features, %d commits, %d notes (%d `needs_review`)\n",
 			stats.FeatureCount, stats.CommitCount, stats.NoteCount, stats.StaleNoteCount)
 

@@ -15,7 +15,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-const SchemaVersion = "2"
+const SchemaVersion = "3"
 
 func init() {
 	sqlite_vec.Auto()
@@ -87,6 +87,7 @@ type RepoStats struct {
 	VecCount          int
 	FeatureCount      int
 	CommitCount       int
+	ContractCount     int
 	NoteCount         int
 	StaleNoteCount    int
 	HasVecTable       bool
@@ -210,6 +211,10 @@ func Open(ctx context.Context, dbPath string) (*Store, error) {
 	if _, err := db.ExecContext(ctx, schemaV2); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init schema v2 in %s: %w", dbPath, err)
+	}
+	if _, err := db.ExecContext(ctx, schemaV3); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("init schema v3 in %s: %w", dbPath, err)
 	}
 	_ = os.Chmod(dbPath, 0o600)
 	_ = os.Chmod(dbPath+"-wal", 0o600)
@@ -548,6 +553,9 @@ func (s *Store) Stats(ctx context.Context) (RepoStats, error) {
 	}
 	if s.hasTable(ctx, "commit_log") {
 		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM commit_log`).Scan(&st.CommitCount)
+	}
+	if s.hasTable(ctx, "contracts") {
+		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM contracts`).Scan(&st.ContractCount)
 	}
 	if s.hasTable(ctx, "agent_notes") {
 		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_notes`).Scan(&st.NoteCount)

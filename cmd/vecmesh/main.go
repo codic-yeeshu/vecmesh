@@ -14,7 +14,9 @@ import (
 
 	"github.com/codic-yeeshu/vecmesh/internal/ai"
 	"github.com/codic-yeeshu/vecmesh/internal/config"
+	"github.com/codic-yeeshu/vecmesh/internal/curated"
 	mcpserver "github.com/codic-yeeshu/vecmesh/internal/mcp"
+	"github.com/codic-yeeshu/vecmesh/internal/mesh"
 	"github.com/codic-yeeshu/vecmesh/internal/store"
 	"github.com/codic-yeeshu/vecmesh/internal/sync"
 )
@@ -50,6 +52,8 @@ func run(ctx context.Context, args []string) error {
 		return cmdWorker(ctx, home, args[1:])
 	case "reembed":
 		return cmdReembed(ctx, home, args[1:])
+	case "link":
+		return cmdLink(ctx, home, args[1:])
 	case "config":
 		return cmdConfig(home, args[1:])
 	case "mcp":
@@ -218,8 +222,8 @@ func runSyncPipeline(ctx context.Context, home string, ws config.WorkspaceConfig
 		if len(short) > 7 {
 			short = short[:7]
 		}
-		fmt.Printf("[%s] ast %s %s@%s: +%d files, -%d deleted, %d symbols, %d chunks, %d stale notes (%s)\n",
-			res.RepoName, res.Mode, res.Ref, short, res.FilesIndexed, res.FilesDeleted, res.Symbols, res.Chunks, res.StaleNotes, res.Duration.Round(1e6))
+		fmt.Printf("[%s] ast %s %s@%s: +%d files, -%d deleted, %d symbols, %d chunks, %d contracts, %d stale notes (%s)\n",
+			res.RepoName, res.Mode, res.Ref, short, res.FilesIndexed, res.FilesDeleted, res.Symbols, res.Chunks, res.Contracts, res.StaleNotes, res.Duration.Round(1e6))
 
 		if !withAI {
 			continue
@@ -281,6 +285,56 @@ func runSyncPipeline(ctx context.Context, home string, ws config.WorkspaceConfig
 	if matched == 0 {
 		return fmt.Errorf("repo %q not found in workspace %q", repoFilter, ws.Name)
 	}
+	// Refresh workspace-links.db across all repos in the workspace ($0, local SQLite).
+	if rb, err := mesh.RebuildWorkspaceLinks(ctx, home, ws); err != nil {
+		fmt.Fprintf(os.Stderr, "[mesh] rebuild skipped: %v\n", err)
+	} else if rb.TotalEdges > 0 || len(ws.Repos) > 1 {
+		fmt.Printf("[mesh] workspace-links.db: %d cross-repo edges (%d auto, %d manual)\n", rb.TotalEdges, rb.AutoEdges, rb.ManualEdges)
+	}
+	return nil
+}
+
+func cmdLink(ctx context.Context, home string, args []string) error {
+	fs := flag.NewFlagSet("link", flag.ContinueOnError)
+	wsName := fs.String("workspace", "", "workspace name")
+	proto := fs.String("protocol", "http", "protocol (http|graphql|grpc|queue|db|package|rpc|event|other)")
+	detail := fs.String("detail", "", "link description (e.g. 'POST /api/orders -> OrderService')")
+	if err := parseFlagsFlexible(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 2 || strings.TrimSpace(*detail) == "" {
+		return errors.New("usage: vecmesh link <src-repo> <dst-repo> --detail <description> [--protocol http] [--workspace <ws>]")
+	}
+	src, dst := fs.Arg(0), fs.Arg(1)
+
+	cwd, _ := os.Getwd()
+	ws, _, err := config.ResolveWorkspace(home, *wsName, cwd)
+	if err != nil {
+		return err
+	}
+	if _, ok := ws.FindRepo(src); !ok {
+		return fmt.Errorf("src repo %q not found in workspace %q", src, ws.Name)
+	}
+	if _, ok := ws.FindRepo(dst); !ok {
+		return fmt.Errorf("dst repo %q not found in workspace %q", dst, ws.Name)
+	}
+
+	link, err := curated.AppendLink(config.CuratedLinksPath(home, ws.Name), curated.Link{
+		SrcRepo:  src,
+		DstRepo:  dst,
+		Protocol: *proto,
+		Detail:   *detail,
+		Source:   "cli",
+	})
+	if err != nil {
+		return err
+	}
+	rb, err := mesh.RebuildWorkspaceLinks(ctx, home, ws)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Linked %s -> %s [%s] (%s) [id=%s; total edges=%d]\n",
+		link.SrcRepo, link.DstRepo, link.Protocol, link.Detail, link.ID, rb.TotalEdges)
 	return nil
 }
 
@@ -438,9 +492,14 @@ func cmdStatus(ctx context.Context, home string, args []string) error {
 		if len(sha) > 7 {
 			sha = sha[:7]
 		}
-		fmt.Printf("  - %-16s %s@%-7s  files=%d syms=%d chunks=%d vecs=%d feats=%d commits=%d notes=%d(stale=%d)\n",
-			r.Name, r.Branch, sha, stats.FileCount, stats.SymbolCount, stats.ChunkCount,
+		fmt.Printf("  - %-16s %s@%-7s  files=%d syms=%d chunks=%d contracts=%d vecs=%d feats=%d commits=%d notes=%d(stale=%d)\n",
+			r.Name, r.Branch, sha, stats.FileCount, stats.SymbolCount, stats.ChunkCount, stats.ContractCount,
 			stats.VecCount, stats.FeatureCount, stats.CommitCount, stats.NoteCount, stats.StaleNoteCount)
+	}
+	if ls, err := mesh.OpenReadOnly(ctx, config.WorkspaceLinksDBPath(home, ws.Name)); err == nil {
+		edges, _ := ls.ListCrossEdges(ctx)
+		ls.Close()
+		fmt.Printf("Cross-repo links: %d\n", len(edges))
 	}
 	return nil
 }
@@ -463,9 +522,10 @@ Core Concepts:
                 commit-by-commit history (with >50 merge diff-jump fallback & token cap).
               Secrets (.env*, *.pem, *.key, id_rsa*, credentials.json, *.age) are
               always excluded.
-  MCP Server  Runs on demand over stdio (0 MB idle RAM) exposing search_context,
-              trace_impact, get_feature, save_finding, and sync_status with exact
-              file:line citations and a self-directing local-drift footer.
+  MCP Server  Runs on demand over stdio (0 MB idle RAM) exposing get_workspace_overview,
+              search_context, trace_impact (with cross_repo=true lazy ATTACH), get_feature,
+              save_finding, link_repos, and sync_status with exact file:line citations and
+              a self-directing local-drift footer.
 
 Usage:
   vecmesh <command> [arguments] [flags]
@@ -493,6 +553,10 @@ Commands:
   reembed [--workspace <ws>] [--repo <name>]
       Drop chunks_vec and re-embed directly from stored chunks.text using the
       current machine embedding model (zero AST re-parse or summary loss).
+
+  link <src-repo> <dst-repo> --detail <desc> [--protocol http] [--workspace <ws>]
+      Persist a manual cross-repo link to curated/links.jsonl and rebuild
+      workspace-links.db.
 
   config [show | set <key> <value>]
       Inspect or update machine-local AI provider settings (~/.vecmesh/config.yaml).

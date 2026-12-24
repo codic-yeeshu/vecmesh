@@ -18,10 +18,11 @@ const (
 )
 
 type ExtractResult struct {
-	Language string
-	Symbols  []store.SymbolRecord
-	Edges    []store.EdgeRecord
-	Chunks   []store.ChunkRecord
+	Language  string
+	Symbols   []store.SymbolRecord
+	Edges     []store.EdgeRecord
+	Chunks    []store.ChunkRecord
+	Contracts []store.ContractRecord
 }
 
 // SymbolExtractor is the pluggable language extraction interface per ARCHITECTURE.md.
@@ -31,11 +32,15 @@ type SymbolExtractor interface {
 }
 
 type Registry struct {
-	byLang map[string]SymbolExtractor
+	byLang            map[string]SymbolExtractor
+	contractExtractor []ContractExtractor
 }
 
 func DefaultRegistry() *Registry {
-	r := &Registry{byLang: make(map[string]SymbolExtractor)}
+	r := &Registry{
+		byLang:            make(map[string]SymbolExtractor),
+		contractExtractor: defaultContractExtractors(),
+	}
 	r.Register(&GoExtractor{})
 	r.Register(&TSExtractor{})
 	r.Register(&PythonExtractor{})
@@ -46,6 +51,10 @@ func (r *Registry) Register(ext SymbolExtractor) {
 	for _, lang := range ext.Languages() {
 		r.byLang[lang] = ext
 	}
+}
+
+func (r *Registry) RegisterContractExtractor(ext ContractExtractor) {
+	r.contractExtractor = append(r.contractExtractor, ext)
 }
 
 func DetectLanguage(filePath string) string {
@@ -96,19 +105,29 @@ func (r *Registry) ExtractFile(filePath string, content []byte) (ExtractResult, 
 	if lang == "" {
 		return ExtractResult{}, false, nil
 	}
+	var res ExtractResult
 	if ext, ok := r.byLang[lang]; ok {
-		res, err := ext.Extract(filePath, content)
+		var err error
+		res, err = ext.Extract(filePath, content)
 		if err != nil {
 			return ExtractResult{}, false, err
 		}
 		res.Language = lang
 		res.Chunks = buildChunks(filePath, content, res.Symbols)
-		return res, true, nil
+	} else {
+		// Non-AST text/doc/spec files still get indexed into FTS5 chunks.
+		res = ExtractResult{
+			Language: lang,
+			Chunks:   buildFallbackChunks(filePath, content),
+		}
 	}
-	// Non-AST text/doc/spec files still get indexed into FTS5 chunks.
-	res := ExtractResult{
-		Language: lang,
-		Chunks:   buildFallbackChunks(filePath, content),
+	for _, ce := range r.contractExtractor {
+		if !ce.Matches(filePath, lang) {
+			continue
+		}
+		if cs, err := ce.ExtractContracts(filePath, content, res.Symbols); err == nil && len(cs) > 0 {
+			res.Contracts = append(res.Contracts, cs...)
+		}
 	}
 	return res, true, nil
 }

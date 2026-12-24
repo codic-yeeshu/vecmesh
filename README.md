@@ -24,17 +24,19 @@ Start here to understand the entire project in minutes:
 
 ## Status
 
-**Phase:** Milestone 2 Complete (Two-Track Background Intelligence, Hybrid RRF & Self-Healing Notes).  
-Next up: **Milestone 3** — Multi-repo microservice federation, framework contract extractors, `workspace-links.db`, and lazy SQLite `ATTACH`. See [docs/ROADMAP.md](./docs/ROADMAP.md).
+**Phase:** Milestone 3 Complete (Multi-Repo Microservice Federation, Framework Contract Extractors & Lazy SQLite `ATTACH`).  
+Next up: **Milestone 4** — Configurable encrypted cloud sync (`s3`/`r2`/`gcs`/`minio`), embedded React UI (`vecmesh ui`), and GoReleaser distribution. See [docs/ROADMAP.md](./docs/ROADMAP.md).
 
 ### Quick Start
 
 ```bash
 make build
 ./bin/vecmesh init my-workspace
-./bin/vecmesh add /path/to/repo --role "Backend API"
+./bin/vecmesh add /path/to/web-app --role "Next.js frontend"
+./bin/vecmesh add /path/to/order-api --role "Go orders API"
 export GEMINI_API_KEY="your-key"   # optional; omit or use ollama for 100% local FTS5/embeddings
-./bin/vecmesh sync --bg            # or `vecmesh sync` in foreground / `--ast-only` for $0 AST
+./bin/vecmesh sync --bg            # AST + contracts + workspace-links.db + background AI stages
+./bin/vecmesh link web-app order-api --protocol http --detail "Checkout -> POST /api/orders"
 ./bin/vecmesh status
 ./bin/vecmesh reembed              # swap embedding provider/model anytime from chunks.text
 ./bin/vecmesh mcp                  # connect from your coding agent over stdio
