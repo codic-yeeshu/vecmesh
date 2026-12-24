@@ -28,8 +28,10 @@ credentials.json
 # Local learning notes
 /learning/
 
-# Frontend dev dependencies (compiled bundle lives in internal/ui/dist)
+# Frontend dev dependencies & compiled SPA bundle (built by `make build` / CI)
 web/node_modules/
+internal/ui/dist/*
+!internal/ui/dist/.gitkeep
 
 # OS / Editor
 .DS_Store

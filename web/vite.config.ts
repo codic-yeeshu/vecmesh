@@ -5,7 +5,7 @@ export default defineConfig({
   plugins: [react()],
   build: {
     outDir: '../internal/ui/dist',
-    emptyOutDir: true,
+    emptyOutDir: false,
     sourcemap: false,
   },
   server: {

@@ -1,12 +1,15 @@
 BINARY := bin/vecmesh
 GOFLAGS := -tags sqlite_fts5
 
-.PHONY: build ui-build test clean install
+.PHONY: build build-go ui-build test clean install
 
 ui-build:
+	rm -rf internal/ui/dist/assets internal/ui/dist/index.html
 	npm --prefix web run build
 
-build:
+build: ui-build build-go
+
+build-go:
 	@mkdir -p bin
 	go build $(GOFLAGS) -o $(BINARY) ./cmd/vecmesh
 
