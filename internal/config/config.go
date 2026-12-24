@@ -68,10 +68,11 @@ func (a AIConfig) EffectiveOllamaHost() string {
 
 // WorkspaceConfig lives at ~/.vecmesh/workspaces/<name>/workspace.yaml.
 type WorkspaceConfig struct {
-	Name   string       `yaml:"name"`
-	Repos  []RepoConfig `yaml:"repos"`
-	Sync   SyncConfig   `yaml:"sync"`
-	Policy PolicyConfig `yaml:"policy"`
+	Name       string            `yaml:"name"`
+	Repos      []RepoConfig      `yaml:"repos"`
+	Sync       SyncConfig        `yaml:"sync"`
+	Policy     PolicyConfig      `yaml:"policy"`
+	BaseURLMap map[string]string `yaml:"base_url_map,omitempty"` // env var or base URL prefix -> target repo name
 }
 
 type RepoConfig struct {
@@ -158,6 +159,14 @@ func RepoDBPath(home, workspace, repoName string) string {
 
 func CuratedNotesPath(home, workspace string) string {
 	return filepath.Join(WorkspaceDir(home, workspace), "curated", "notes.jsonl")
+}
+
+func CuratedLinksPath(home, workspace string) string {
+	return filepath.Join(WorkspaceDir(home, workspace), "curated", "links.jsonl")
+}
+
+func WorkspaceLinksDBPath(home, workspace string) string {
+	return filepath.Join(WorkspaceDir(home, workspace), "workspace-links.db")
 }
 
 func WorkerLogPath(home, workspace string) string {

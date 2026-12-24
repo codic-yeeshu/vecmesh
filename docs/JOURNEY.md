@@ -112,3 +112,16 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
 * **Why / Notes / Gotchas:**
   * Two highest-ROI catches from the full-repo audit: (1) literal newlines in git tree filenames can smuggle `HEAD:.env` into line-delimited `git cat-file --batch`, and (2) a literal `*` filename passed after `--` to `git show` expands as a wildcard onto `.env` unless `--literal-pathspecs` is set.
   * OSV scan flagged 1 indirect advisory (`GO-2026-5024` in `golang.org/x/sys/windows`), confirmed unreachable because VecMesh is Unix-only today; `gopkg.in/yaml.v3` had 0 defects (owner-only `0600` local config).
+
+### 2026-12-24 — `milestone-3` — Multi-Repo Microservice Federation, Contract Extractors & Lazy SQLite `ATTACH`
+* **Milestone:** Milestone 3
+* **What changed:**
+  * Added pluggable `ContractExtractor` interface and `NormalizeHTTPPath` (`/orders/${id}` ↔ `/orders/:id` ↔ `/orders/{id}` ↔ `/orders/<int:id>` ↔ `[id]` → `/orders/{param}` + base-URL/env-var hint capture) with built-in extractors for TS/JS (Next.js App/Pages Router & Server Actions, Express/Fastify, NestJS, `fetch`/`axios`/tRPC/GraphQL), Go (`net/http`, Gin/Echo/Chi, `http.Client`, gRPC), Python (FastAPI/Flask/Django `urls.py`, `requests`/`httpx`, Kafka/Celery), and protocol specs (OpenAPI/Swagger, `.proto`, `.graphql`, SQL, Prisma) in `internal/extract/contracts.go`.
+  * Upgraded per-repo SQLite schema to v3 (`contracts` table with `ON DELETE CASCADE` on `files.path` for automatic tombstoning) and added pinned-connection `Store.TraceAttachedContract` (`ATTACH DATABASE ? AS peer_N` read-only + `defer DETACH DATABASE`) in `internal/store/contracts.go`.
+  * Added append-only hardened `curated/links.jsonl` (`internal/curated/links.go`) and `workspace-links.db` builder (`internal/mesh/mesh.go`) matching cross-repo contracts, `workspace.yaml` `base_url_map` hints, and curated manual links with `0700`/`0600` permissions.
+  * Added `get_workspace_overview` and `link_repos` MCP tools, upgraded `trace_impact(cross_repo=true)` (up to 2 lazy-`ATTACH` cross-service hops) and `search_context(include_linked=true)`, added `vecmesh link` CLI command, and wired automatic `workspace-links.db` rebuild into `vecmesh sync`.
+  * Added unit tests and a 3-repo end-to-end integration test (`web-app` TS → `order-api` Go → `billing-svc` Python) verifying cross-service impact tracing in a single `trace_impact` call.
+* **Key files:** `internal/config/config.go`, `internal/store/{store,contracts}.go`, `internal/extract/{extract,contracts,contracts_test}.go`, `internal/curated/{links,links_test}.go`, `internal/mesh/{mesh,mesh_test}.go`, `internal/sync/sync.go`, `internal/mcp/{server,federation_test}.go`, `cmd/vecmesh/main.go`
+* **Why / Notes / Gotchas:**
+  * Pinned SQLite `ATTACH`/`DETACH` onto a single `*sql.Conn` (`s.db.Conn(ctx)`) because Go's `database/sql` connection pool could otherwise run `DETACH` on a different connection than `ATTACH`.
+  * Added `handlerSymbolIndex` so route-registration lines like `r.POST("/api/orders/:id", CreateOrderHandler)` link the contract directly to `CreateOrderHandler` instead of the enclosing `SetupRoutes` wrapper, allowing cross-repo `trace_impact` to follow downstream calls cleanly into hop 2.
