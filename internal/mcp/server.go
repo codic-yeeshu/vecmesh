@@ -22,8 +22,14 @@ import (
 	"github.com/codic-yeeshu/vecmesh/internal/store"
 )
 
+// Build metadata injected at compile time via -ldflags.
+var (
+	Version   = "dev"
+	Commit    = "none"
+	BuildDate = "unknown"
+)
+
 const (
-	Version            = "0.4.0"
 	maxEmbedQueryBytes = 2000
 	maxDisplayBytes    = 2048
 )

@@ -1,0 +1,74 @@
+name: CI
+
+# Run once per pull request targeting main (never double-runs after PR merge).
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Web UI (TypeScript & Vite)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix web ci
+
+      - name: Type-check frontend
+        run: ./web/node_modules/.bin/tsc -p web/tsconfig.json --noEmit
+
+      - name: Build embedded SPA bundle
+        run: npm --prefix web run build
+
+      - name: Upload compiled SPA bundle for Go tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: internal/ui/dist
+          retention-days: 1
+
+  go:
+    name: Go Tests (${{ matrix.os }})
+    needs: web
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download compiled SPA bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: internal/ui/dist
+
+      - name: Vet
+        run: CGO_ENABLED=1 go vet -tags sqlite_fts5 ./...
+
+      - name: Test with race detector
+        run: CGO_ENABLED=1 go test -tags sqlite_fts5 -race -count=1 ./...
+
+      - name: Verify single-binary build
+        run: CGO_ENABLED=1 go build -tags sqlite_fts5 -o bin/vecmesh ./cmd/vecmesh && ./bin/vecmesh version
