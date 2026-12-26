@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { CrossEdge, RepoNode } from './types';
+import type { CrossEdge, RepoNode } from '../types';
 
 interface MeshGraphProps {
   repos: RepoNode[];
