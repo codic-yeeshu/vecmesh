@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import MeshGraph from './MeshGraph';
 import type {
   AgentNote,
@@ -127,6 +127,30 @@ export default function App() {
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
   const [selectedRepo, setSelectedRepo] = useState<string>('');
   const [noteFilter, setNoteFilter] = useState<'all' | 'needs_review' | 'verified'>('all');
+  const [streamWidth, setStreamWidth] = useState<number>(320);
+  const [resizingStream, setResizingStream] = useState<boolean>(false);
+  const splitRef = useRef<HTMLDivElement | null>(null);
+
+  const handleStreamResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = streamWidth;
+    const containerW = splitRef.current?.getBoundingClientRect().width || 960;
+    const maxW = Math.max(360, Math.min(680, Math.floor(containerW * 0.62)));
+    setResizingStream(true);
+
+    const onMove = (ev: PointerEvent) => {
+      const delta = startX - ev.clientX;
+      setStreamWidth(Math.max(250, Math.min(maxW, Math.round(startW + delta))));
+    };
+    const onUp = () => {
+      setResizingStream(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   // New note form state
   const [noteTitle, setNoteTitle] = useState('');
@@ -547,7 +571,7 @@ export default function App() {
           </header>
 
           {toast && (
-            <div className={`toast ${toast.error ? 'error' : ''}`}>
+            <div className={`toast ${toast.error ? 'error' : ''}`} style={{ flexShrink: 0 }}>
               <span>{toast.msg}</span>
               <button type="button" className="btn ghost sm" onClick={() => setToast(null)}>
                 Dismiss
@@ -555,6 +579,7 @@ export default function App() {
             </div>
           )}
 
+          <div className="tab-scroll">
           {tab === 'overview' && (
             <>
               <section className="hero-card">
@@ -606,113 +631,143 @@ export default function App() {
                 </div>
               </section>
 
-              <section className="metrics-strip">
-                <div className="metric-card">
-                  <span className="label-mono">Repositories</span>
-                  <div className="metric-value">
-                    {totals.indexed}/{totals.repos}
-                  </div>
-                  <span className="metric-foot">Indexed on main</span>
-                </div>
-                <div className="metric-card">
-                  <span className="label-mono">AST Symbols</span>
-                  <div className="metric-value">{totals.symbols.toLocaleString()}</div>
-                  <span className="metric-foot">{totals.contracts} API & schema contracts</span>
-                </div>
-                <div className="metric-card">
-                  <span className="label-mono">Mesh Links</span>
-                  <div className="metric-value">{totals.edges}</div>
-                  <span className="metric-foot">Cross-repo dependency edges</span>
-                </div>
-                <div className="metric-card">
-                  <span className="label-mono">Vector Coverage</span>
-                  <div className="metric-value">
-                    {totals.chunks > 0 ? `${Math.round((totals.vecs / totals.chunks) * 100)}%` : '0%'}
-                  </div>
-                  <span className="metric-foot">
-                    {totals.vecs}/{totals.chunks} chunks embedded
-                  </span>
-                </div>
-              </section>
-
-              <section className="grid-2">
-                {(graph?.repos || []).map((r) => (
-                  <article className="repo-card" key={r.name}>
-                    <div className="repo-head">
-                      <div>
-                        <h3 className="repo-name">{r.name}</h3>
-                        <div className="meta">{r.role || r.path}</div>
+              <div className="overview-split" ref={splitRef}>
+                <div className="overview-left">
+                  <section className="metrics-strip">
+                    <div className="metric-card">
+                      <span className="label-mono">Repositories</span>
+                      <div className="metric-value">
+                        {totals.indexed}/{totals.repos}
                       </div>
-                      <span className={`pill ${r.indexed ? 'ok' : 'warn'}`}>
-                        {r.indexed ? `${r.branch}@${r.last_ast_sha.slice(0, 7)}` : 'unindexed'}
+                      <span className="metric-foot">Indexed on main</span>
+                    </div>
+                    <div className="metric-card">
+                      <span className="label-mono">AST Symbols</span>
+                      <div className="metric-value">{totals.symbols.toLocaleString()}</div>
+                      <span className="metric-foot">{totals.contracts} API & schema contracts</span>
+                    </div>
+                    <div className="metric-card">
+                      <span className="label-mono">Mesh Links</span>
+                      <div className="metric-value">{totals.edges}</div>
+                      <span className="metric-foot">Cross-repo dependency edges</span>
+                    </div>
+                    <div className="metric-card">
+                      <span className="label-mono">Vector Coverage</span>
+                      <div className="metric-value">
+                        {totals.chunks > 0 ? `${Math.round((totals.vecs / totals.chunks) * 100)}%` : '0%'}
+                      </div>
+                      <span className="metric-foot">
+                        {totals.vecs}/{totals.chunks} chunks embedded
                       </span>
                     </div>
+                  </section>
 
-                    <div className="stats-row">
-                      <span className="stat-chip">
-                        <strong>{r.file_count}</strong> files
-                      </span>
-                      <span className="stat-chip">
-                        <strong>{r.symbol_count}</strong> syms
-                      </span>
-                      <span className="stat-chip">
-                        <strong>{r.contract_count}</strong> contracts
-                      </span>
-                      <span className="stat-chip">
-                        <strong>
-                          {r.vec_count}/{r.chunk_count}
-                        </strong>{' '}
-                        vecs
-                      </span>
-                      <span className="stat-chip">
-                        <strong>{r.feature_count}</strong> feats
-                      </span>
-                      <span className="stat-chip">
-                        <strong>{r.note_count}</strong> notes
-                      </span>
-                    </div>
-
-                    {r.jobs?.find((j) => j.stage) && (() => {
-                      const job = r.jobs.find((j) => j.stage)!;
-                      return (
-                        <div className="meta">
-                          Latest job: <code>{job.stage}</code> · {job.status} ({job.tokens_used} tok)
+                  <section className="grid-2">
+                    {(graph?.repos || []).map((r) => (
+                      <article className="repo-card" key={r.name}>
+                        <div className="repo-head">
+                          <div>
+                            <h3 className="repo-name">{r.name}</h3>
+                            <div className="meta">{r.role || r.path}</div>
+                          </div>
+                          <span className={`pill ${r.indexed ? 'ok' : 'warn'}`}>
+                            {r.indexed ? `${r.branch}@${r.last_ast_sha.slice(0, 7)}` : 'unindexed'}
+                          </span>
                         </div>
-                      );
-                    })()}
-                  </article>
-                ))}
-                {(graph?.repos || []).length === 0 && (
-                  <div className="empty-state" style={{ gridColumn: '1 / -1' }}>
-                    No repositories registered in this workspace yet. Run <code>vecmesh add</code> from your CLI.
-                  </div>
-                )}
-              </section>
 
-              <section className="events-panel">
-                <div className="section-head" style={{ marginBottom: 0 }}>
-                  <div>
-                    <h3 className="section-title">Live Sync & Cloud Event Stream</h3>
-                    <div className="meta">Real-time SSE telemetry from local sync & encrypted snapshot workers</div>
-                  </div>
-                  <span className={`pill ${sseConnected ? 'ok' : 'warn'}`}>
-                    {sseConnected ? 'connected' : 'reconnecting'}
-                  </span>
-                </div>
-                <div className="events-box">
-                  {events.length === 0 ? (
-                    <div className="event-line">Waiting for events… trigger Sync, Push, or Pull above.</div>
-                  ) : (
-                    events.map((ev, idx) => (
-                      <div className="event-line" key={idx}>
-                        <span>[{ev.time}]</span>
-                        <strong>{ev.kind}</strong>
-                        <span>{ev.message}</span>
+                        <div className="stats-row">
+                          <span className="stat-chip">
+                            <strong>{r.file_count}</strong> files
+                          </span>
+                          <span className="stat-chip">
+                            <strong>{r.symbol_count}</strong> syms
+                          </span>
+                          <span className="stat-chip">
+                            <strong>{r.contract_count}</strong> contracts
+                          </span>
+                          <span className="stat-chip">
+                            <strong>
+                              {r.vec_count}/{r.chunk_count}
+                            </strong>{' '}
+                            vecs
+                          </span>
+                          <span className="stat-chip">
+                            <strong>{r.feature_count}</strong> feats
+                          </span>
+                          <span className="stat-chip">
+                            <strong>{r.note_count}</strong> notes
+                          </span>
+                        </div>
+
+                        {r.jobs?.find((j) => j.stage) && (() => {
+                          const job = r.jobs.find((j) => j.stage)!;
+                          return (
+                            <div className="meta">
+                              Latest job: <code>{job.stage}</code> · {job.status} ({job.tokens_used} tok)
+                            </div>
+                          );
+                        })()}
+                      </article>
+                    ))}
+                    {(graph?.repos || []).length === 0 && (
+                      <div className="empty-state" style={{ gridColumn: '1 / -1' }}>
+                        No repositories registered in this workspace yet. Run <code>vecmesh add</code> from your CLI.
                       </div>
-                    ))
-                  )}
+                    )}
+                  </section>
                 </div>
-              </section>
+
+                <div
+                  className={`split-handle ${resizingStream ? 'dragging' : ''}`}
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize event stream panel"
+                  title="Drag to resize Live Event Stream"
+                  onPointerDown={handleStreamResizeStart}
+                />
+
+                <aside className="overview-right" style={{ width: `${streamWidth}px` }}>
+                  <section className="events-panel">
+                    <div className="section-head" style={{ marginBottom: 0 }}>
+                      <div>
+                        <h3 className="section-title">Live Event Stream</h3>
+                        <div className="meta">Sync & encrypted cloud SSE</div>
+                      </div>
+                      <div className="actions" style={{ gap: 6 }}>
+                        <span className={`pill ${sseConnected ? 'ok' : 'warn'}`}>
+                          {sseConnected ? 'live' : 'offline'}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          title={streamWidth > 400 ? 'Compact panel width' : 'Extend panel width'}
+                          onClick={() => setStreamWidth((w) => (w > 400 ? 320 : 520))}
+                        >
+                          {streamWidth > 400 ? 'Compact' : 'Extend'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="events-box">
+                      {events.length === 0 ? (
+                        <div className="event-empty">
+                          Waiting for events… trigger Sync, Push, or Pull above to stream real-time logs here.
+                        </div>
+                      ) : (
+                        events.map((ev, idx) => (
+                          <div className="event-item" key={idx}>
+                            <div className="event-meta">
+                              <span className="event-kind">{ev.kind}</span>
+                              <span>{ev.time}</span>
+                            </div>
+                            <div className="event-msg">{ev.message}</div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </section>
+                </aside>
+              </div>
             </>
           )}
 
@@ -997,7 +1052,7 @@ export default function App() {
           )}
 
           {tab === 'settings' && wsCfg && machineCfg && (
-            <form onSubmit={handleSaveSettings} className="content-col">
+            <form onSubmit={handleSaveSettings} className="tab-stack">
               <section className="hero-card">
                 <div>
                   <div className="eyebrow">Configuration & Encrypted Cloud Sync</div>
@@ -1147,6 +1202,7 @@ export default function App() {
               </section>
             </form>
           )}
+          </div>
         </main>
       </div>
     </div>
