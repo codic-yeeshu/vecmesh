@@ -14,7 +14,7 @@ var embeddedDist embed.FS
 const fallbackHTML = `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>VecMesh Control Plane</title></head>
-<body style="font-family:sans-serif;background:#0b0f17;color:#e6edf7;padding:40px">
+<body style="font-family:system-ui,sans-serif;background:#1e1f22;color:#e6e7ea;padding:40px">
 <h1>VecMesh Control Plane</h1>
 <p>Web UI assets were not bundled in this build. Run <code>make build</code> (or <code>make ui-build</code>) to compile and embed the React UI.</p>
 </body>
