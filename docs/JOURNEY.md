@@ -137,3 +137,15 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
 * **Why / Notes / Gotchas:**
   * Used pure Go stdlib AWS SigV4 instead of `aws-sdk-go-v2` (ADR-011), keeping the dependency graph small (`filippo.io/age` + `klauspost/compress` only) and enabling offline socket-free `RoundTripper` tests.
   * Pulling `filippo.io/age` also bumped indirect `golang.org/x/sys` from `v0.41.0` to `v0.47.0`, closing the earlier unreachable `GO-2026-5024` advisory.
+
+### 2026-12-26 — `ui-redesign-theme-and-mesh` — Light/Dark Theme Redesign (`learnsystem.design`) & Animated Service Mesh Graph
+* **Milestone:** Milestone 4 (UI Polish)
+* **What changed:**
+  * Extracted and applied both Light (`#faf7f2` canvas / `#f3eee6` shell / `#ffffff` borderless cards / `#b4500a` terracotta accent) and Dark (`#1e1f22` canvas / `#25262a` shell / `#2c2d31` cards / `#f08a3c` warm amber accent) themes from `https://learnsystem.design/`, with `Geist` + `Geist Mono` typography, rounded floating rail + pill topbar, `localStorage` persistence, and radial View Transition theme toggle.
+  * Replaced the rigid straight-line SVG circle graph with a dedicated interactive `MeshGraph` component (`web/src/MeshGraph.tsx`): dot-grid diagram stage, draggable service node cards, curved multi-lane quadratic Bezier edges (separating parallel/bidirectional links cleanly around a central rotating `MESH` ring), protocol-colored animated flowing dashes + `<animateMotion>` data packets, protocol filter pills, pause/reset controls, and live node/edge inspector strip.
+  * Aligned form baselines, guarded empty job pills on Overview cards, and matched `internal/ui/embed.go` fallback styling to the warm graphite palette.
+  * Locked outer canvas and rounded shell to `100dvh` (`overflow: hidden`) with pinned sidebar rail and topbar so only the inner `.tab-scroll` pane scrolls across all tabs, and moved the Overview Live Event Stream into a sticky vertical right-hand panel alongside repositories with both a draggable resize divider and an `Extend`/`Compact` width toggle.
+* **Key files:** `web/index.html`, `web/src/styles.css`, `web/src/api.ts`, `web/src/App.tsx`, `web/src/components/{Icons,MeshGraph}.tsx`, `web/src/tabs/{Overview,Graph,Notes,Settings}Tab.tsx`, `internal/ui/embed.go`, `docs/JOURNEY.md`
+* **Why / Notes / Gotchas:**
+  * Zero new npm dependencies added — all mesh animations (`stroke-dashoffset`, `<animateMotion>`, node pulse, hub orbit) and theme switching run on native CSS + SVG + View Transitions API and respect `prefers-reduced-motion`.
+  * Opposite-side mesh edges automatically curve outside the center `MESH` emblem (`curveOffset ±88`) so midpoint protocol badges never collide with the center ring.
