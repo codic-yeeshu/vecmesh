@@ -31,7 +31,7 @@ jobs:
       is_dry_run: ${{ steps.meta.outputs.is_dry_run }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Resolve and validate version metadata
         id: meta
@@ -70,9 +70,9 @@ jobs:
           echo "is_prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "Resolved release metadata: version=$VER commit=$SHORT_SHA build_date=$BUILD_DATE dry_run=$DRY prerelease=$PRERELEASE"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '24'
           cache: npm
           cache-dependency-path: web/package-lock.json
 
@@ -83,7 +83,7 @@ jobs:
           npm --prefix web run build
 
       - name: Upload compiled SPA bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: web-dist-release
           path: internal/ui/dist
@@ -96,13 +96,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             goos: darwin
             goarch: arm64
             native_smoke: true
             cgo_cflags: ''
             cgo_ldflags: ''
-          - os: macos-14
+          - os: macos-15
             goos: darwin
             goarch: amd64
             native_smoke: false
@@ -122,15 +122,15 @@ jobs:
             cgo_ldflags: ''
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
       - name: Download compiled SPA bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: web-dist-release
           path: internal/ui/dist
@@ -176,7 +176,7 @@ jobs:
           ls -lh "dist/${ARCHIVE}"
 
       - name: Upload target archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/vecmesh_*.tar.gz
@@ -189,10 +189,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download all release archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           merge-multiple: true
@@ -207,7 +207,7 @@ jobs:
 
       - name: Upload dry-run release bundle (no GitHub Release created)
         if: needs.prepare.outputs.is_dry_run == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vecmesh-${{ needs.prepare.outputs.version }}-dryrun
           path: release-assets/

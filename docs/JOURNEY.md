@@ -165,7 +165,7 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
 * **What changed:**
   * Converted hardcoded `mcpserver.Version` into `-ldflags`-injectable `Version`, `Commit`, and `BuildDate` vars (`internal/mcp/server.go`, `cmd/vecmesh/main.go`, `Makefile`) so `vecmesh version` and MCP server metadata reflect exact SemVer tags.
   * Added `make release-snapshot` (with `/dist/` gitignored) to build, package (`tar.gz` + `checksums.txt`), and smoke-test a versioned single binary locally without tagging or publishing.
-  * Added PR-only `.github/workflows/ci.yml` (`pull_request` to `main` + `workflow_dispatch` with concurrency cancellation — never double-runs after merge) testing Web UI + Go `-race` on `ubuntu-24.04` and `macos-14`.
+  * Added PR-only `.github/workflows/ci.yml` (`pull_request` to `main` + `workflow_dispatch` with concurrency cancellation — never double-runs after merge) testing Web UI + Go `-race` on `ubuntu-24.04` and `macos-15`.
   * Added `.github/workflows/release.yml` building native CGO binaries for `darwin/arm64`, `darwin/amd64`, `linux/amd64`, and `linux/arm64` on SemVer tags (`vX.Y.Z` / prereleases) plus a manual `dry_run: true` dispatch mode that validates all builds and uploads downloadable test artifacts without creating a GitHub Release.
   * Recorded **ADR-012** in `docs/DECISIONS.md` explaining native GitHub Actions CGO release matrix vs. GoReleaser OSS, and updated `docs/ROADMAP.md`.
 * **Key files:** `.github/workflows/{ci,release}.yml`, `Makefile`, `internal/mcp/server.go`, `cmd/vecmesh/main.go`, `.gitignore`, `docs/{DECISIONS,ROADMAP,JOURNEY}.md`
