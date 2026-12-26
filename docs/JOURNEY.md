@@ -149,3 +149,13 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
 * **Why / Notes / Gotchas:**
   * Zero new npm dependencies added — all mesh animations (`stroke-dashoffset`, `<animateMotion>`, node pulse, hub orbit) and theme switching run on native CSS + SVG + View Transitions API and respect `prefers-reduced-motion`.
   * Opposite-side mesh edges automatically curve outside the center `MESH` emblem (`curveOffset ±88`) so midpoint protocol badges never collide with the center ring.
+
+### 2026-12-26 — `readme-and-agent-guide` — GitHub-Grade README, Dual-Theme SVG Banners & `docs/AGENT_GUIDE.md`
+* **Milestone:** Milestone 4 (Documentation Polish)
+* **What changed:**
+  * Created matching Light & Dark SVG hero banners (`docs/assets/banner-light.svg`, `docs/assets/banner-dark.svg`) rendered adaptively via `<picture>` in `README.md`.
+  * Added `docs/AGENT_GUIDE.md` — a concise, high-signal single-file architectural and task-routing reference designed for AI coding agents reading the repo.
+  * Upgraded `README.md` with a centered hero + badges, 2×2 capability cards, a dedicated "For AI Coding Agents" callout linking to `docs/AGENT_GUIDE.md`, Why VecMesh, Mermaid architecture diagram, Quick Start + MCP JSON config, MCP Tools table, and complete Documentation Map.
+* **Key files:** `README.md`, `docs/AGENT_GUIDE.md`, `docs/assets/banner-dark.svg`, `docs/assets/banner-light.svg`, `docs/JOURNEY.md`
+* **Why / Notes / Gotchas:**
+  * Used tiny vector SVGs (~2 KB each) with `<picture media="(prefers-color-scheme: ...)">` instead of large PNGs so the banner stays razor-sharp in both GitHub Light and Dark modes without bloating git history.
