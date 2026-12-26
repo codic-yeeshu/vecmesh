@@ -69,7 +69,7 @@ func run(ctx context.Context, args []string) error {
 	case "status":
 		return cmdStatus(ctx, home, args[1:])
 	case "version", "--version", "-v":
-		fmt.Printf("vecmesh %s\n", mcpserver.Version)
+		fmt.Printf("vecmesh %s (commit %s, built %s)\n", mcpserver.Version, mcpserver.Commit, mcpserver.BuildDate)
 		return nil
 	case "help", "--help", "-h":
 		printUsage()

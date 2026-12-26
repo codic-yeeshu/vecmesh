@@ -159,3 +159,15 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
 * **Key files:** `README.md`, `docs/AGENT_GUIDE.md`, `docs/assets/banner-dark.svg`, `docs/assets/banner-light.svg`, `docs/JOURNEY.md`
 * **Why / Notes / Gotchas:**
   * Used tiny vector SVGs (~2 KB each) with `<picture media="(prefers-color-scheme: ...)">` instead of large PNGs so the banner stays razor-sharp in both GitHub Light and Dark modes without bloating git history.
+
+### 2026-12-26 — `ci-and-release-workflow` — Versioned Single-Binary Builds, PR-Only CI & Native CGO GitHub Releases
+* **Milestone:** Milestone 4 (CI/CD & Distribution — GitHub Releases; Homebrew tap next)
+* **What changed:**
+  * Converted hardcoded `mcpserver.Version` into `-ldflags`-injectable `Version`, `Commit`, and `BuildDate` vars (`internal/mcp/server.go`, `cmd/vecmesh/main.go`, `Makefile`) so `vecmesh version` and MCP server metadata reflect exact SemVer tags.
+  * Added `make release-snapshot` (with `/dist/` gitignored) to build, package (`tar.gz` + `checksums.txt`), and smoke-test a versioned single binary locally without tagging or publishing.
+  * Added PR-only `.github/workflows/ci.yml` (`pull_request` to `main` + `workflow_dispatch` with concurrency cancellation — never double-runs after merge) testing Web UI + Go `-race` on `ubuntu-24.04` and `macos-15`.
+  * Added `.github/workflows/release.yml` building native CGO binaries for `darwin/arm64`, `darwin/amd64`, `linux/amd64`, and `linux/arm64` on SemVer tags (`vX.Y.Z` / prereleases) plus a manual `dry_run: true` dispatch mode that validates all builds and uploads downloadable test artifacts without creating a GitHub Release.
+  * Recorded **ADR-012** in `docs/DECISIONS.md` explaining native GitHub Actions CGO release matrix vs. GoReleaser OSS, and updated `docs/ROADMAP.md`.
+* **Key files:** `.github/workflows/{ci,release}.yml`, `Makefile`, `internal/mcp/server.go`, `cmd/vecmesh/main.go`, `.gitignore`, `docs/{DECISIONS,ROADMAP,JOURNEY}.md`
+* **Why / Notes / Gotchas:**
+  * In `release.yml`, `download-artifact` with `pattern: release-*` would also match `release-web-dist` if not scoped cleanly — keep UI artifact named `web-dist-release` (not `release-*`) so `publish` only downloads the 4 `.tar.gz` target artifacts!

@@ -1,0 +1,237 @@
+name: Release
+
+# Publish on SemVer tags (v0.1.0, v1.0.0-rc.1) OR test safely via manual dry_run dispatch.
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build & smoke-test all release binaries without creating a GitHub Release'
+        type: boolean
+        default: true
+      version:
+        description: 'Version string for dry-run builds (must start with v, e.g. v0.1.0-rc.1)'
+        type: string
+        default: 'v0.0.0-dryrun'
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Resolve Release Version & Build UI
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+      build_date: ${{ steps.meta.outputs.build_date }}
+      is_dry_run: ${{ steps.meta.outputs.is_dry_run }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve and validate version metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_VERSION: ${{ inputs.version }}
+          GITHUB_SHA_VAL: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "push" ]; then
+            VER="$REF_NAME"
+            DRY="false"
+          else
+            VER="$INPUT_VERSION"
+            DRY="$INPUT_DRY_RUN"
+          fi
+
+          if ! printf '%s' "$VER" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "Invalid SemVer version: '$VER' (expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease)" >&2
+            exit 1
+          fi
+
+          PRERELEASE="false"
+          case "$VER" in
+            *-*) PRERELEASE="true" ;;
+          esac
+
+          SHORT_SHA="$(printf '%s' "$GITHUB_SHA_VAL" | cut -c1-7)"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "commit=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "build_date=$BUILD_DATE" >> "$GITHUB_OUTPUT"
+          echo "is_dry_run=$DRY" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "Resolved release metadata: version=$VER commit=$SHORT_SHA build_date=$BUILD_DATE dry_run=$DRY prerelease=$PRERELEASE"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build embedded React UI once
+        run: |
+          npm --prefix web ci
+          ./web/node_modules/.bin/tsc -p web/tsconfig.json --noEmit
+          npm --prefix web run build
+
+      - name: Upload compiled SPA bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-dist-release
+          path: internal/ui/dist
+          retention-days: 1
+
+  build:
+    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            goos: darwin
+            goarch: arm64
+            native_smoke: true
+            cgo_cflags: ''
+            cgo_ldflags: ''
+          - os: macos-15
+            goos: darwin
+            goarch: amd64
+            native_smoke: false
+            cgo_cflags: '-arch x86_64'
+            cgo_ldflags: '-arch x86_64'
+          - os: ubuntu-24.04
+            goos: linux
+            goarch: amd64
+            native_smoke: true
+            cgo_cflags: ''
+            cgo_ldflags: ''
+          - os: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+            native_smoke: true
+            cgo_cflags: ''
+            cgo_ldflags: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Download compiled SPA bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: web-dist-release
+          path: internal/ui/dist
+
+      - name: Compile versioned single binary
+        env:
+          CGO_ENABLED: '1'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_CFLAGS: ${{ matrix.cgo_cflags }}
+          CGO_LDFLAGS: ${{ matrix.cgo_ldflags }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          BUILD_DATE: ${{ needs.prepare.outputs.build_date }}
+        run: |
+          mkdir -p dist
+          PKG="github.com/codic-yeeshu/vecmesh/internal/mcp"
+          LDFLAGS="-s -w -X ${PKG}.Version=${VERSION} -X ${PKG}.Commit=${COMMIT} -X ${PKG}.BuildDate=${BUILD_DATE}"
+          go build -tags sqlite_fts5 -trimpath -ldflags "$LDFLAGS" -o dist/vecmesh ./cmd/vecmesh
+          file dist/vecmesh
+
+      - name: Smoke-test native binary
+        if: matrix.native_smoke
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          OUT="$(./dist/vecmesh version)"
+          echo "$OUT"
+          printf '%s' "$OUT" | grep -F "$VERSION"
+          TMP_HOME="$(mktemp -d)"
+          VECMESH_HOME="$TMP_HOME" ./dist/vecmesh init smoke
+          VECMESH_HOME="$TMP_HOME" ./dist/vecmesh status --workspace smoke
+          rm -rf "$TMP_HOME"
+
+      - name: Package release archive
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET_OS: ${{ matrix.goos }}
+          TARGET_ARCH: ${{ matrix.goarch }}
+        run: |
+          ARCHIVE="vecmesh_${VERSION}_${TARGET_OS}_${TARGET_ARCH}.tar.gz"
+          tar -czf "dist/${ARCHIVE}" -C dist vecmesh -C .. README.md
+          ls -lh "dist/${ARCHIVE}"
+
+      - name: Upload target archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/vecmesh_*.tar.gz
+          retention-days: 1
+
+  publish:
+    name: Checksums & Publish Release
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download all release archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate and verify SHA-256 checksums
+        run: |
+          cd release-assets
+          sha256sum vecmesh_*.tar.gz > checksums.txt
+          sha256sum -c checksums.txt
+          cat checksums.txt
+
+      - name: Upload dry-run release bundle (no GitHub Release created)
+        if: needs.prepare.outputs.is_dry_run == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: vecmesh-${{ needs.prepare.outputs.version }}-dryrun
+          path: release-assets/
+          retention-days: 7
+
+      - name: Create GitHub Release
+        if: needs.prepare.outputs.is_dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ github.sha }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          EXTRA_FLAGS=""
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --prerelease"
+          fi
+          if [ "$EVENT_NAME" = "push" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --verify-tag"
+          else
+            EXTRA_FLAGS="$EXTRA_FLAGS --target $TARGET_SHA"
+          fi
+          gh release create "$VERSION" release-assets/vecmesh_*.tar.gz release-assets/checksums.txt \
+            --title "VecMesh $VERSION" \
+            --generate-notes \
+            $EXTRA_FLAGS

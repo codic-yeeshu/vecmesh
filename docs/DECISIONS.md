@@ -81,3 +81,11 @@ This file captures every major architectural decision made during the design of 
 * **Alternatives Rejected:** Importing the full `aws-sdk-go-v2` + `aws-sdk-go-v2/service/s3` module graph (~20+ transitive packages) for 4 object operations (`Get`, `Put`, `Delete`), or shelling out to external `aws`/`age`/`zstd` binaries.
 * **Why:** VecMesh only needs single-object `GET`/`PUT`/`DELETE` against S3-compatible endpoints. Stdlib SigV4 works uniformly across AWS S3, Cloudflare R2, GCS S3-interop, and MinIO, keeps the single binary lean and fast to compile, blocks cross-origin redirects (`http.ErrUseLastResponse`), and enables 100% offline socket-free `http.RoundTripper` unit tests.
 * **Trade-off:** Multipart uploads (>5 GiB single-object S3 limit) are not needed for compact SQLite snapshots (bounded at 256 MiB); if multi-gigabyte snapshots are ever required, add multipart upload support later.
+
+---
+
+### ADR-012: Native GitHub Actions CGO Release Matrix (vs. GoReleaser OSS)
+* **Decision:** Build and publish cross-platform single binaries (`darwin/arm64`, `darwin/amd64`, `linux/amd64`, `linux/arm64`) using native GitHub Actions runners (`.github/workflows/release.yml`) with `-ldflags` version injection, unified SHA-256 `checksums.txt`, manual `dry_run` dispatch, and a local `make release-snapshot` dry-run target — rather than GoReleaser OSS. Keep CI (`.github/workflows/ci.yml`) triggered only on `pull_request` to `main` (plus `workflow_dispatch`) so merged PRs never double-run CI.
+* **Alternatives Rejected:** GoReleaser OSS on a single Linux runner with `osxcross` Docker cross-compilation, or paid GoReleaser Pro `--split`/`--merge`.
+* **Why:** VecMesh depends on CGO (`mattn/go-sqlite3`, 4 Tree-sitter C grammars, and `sqlite-vec`) plus a Vite React SPA build (`//go:embed`). Compiling on native `macos-15`, `ubuntu-24.04`, and `ubuntu-24.04-arm` runners is 100% free, requires zero custom Docker cross-toolchains, lets native targets execute real binary smoke tests before publishing, and produces the exact `vecmesh_<version>_<os>_<arch>.tar.gz` + `checksums.txt` artifacts needed for a Homebrew tap formula later.
+* **Trade-off:** Updating a Homebrew tap formula will be a small explicit workflow step (or separate PR) instead of GoReleaser's built-in `brews:` block.

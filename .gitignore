@@ -1,6 +1,7 @@
-# Binaries
+# Binaries & local release dry-run snapshots
 /vecmesh
 /bin/
+/dist/
 *.exe
 *.dll
 *.so

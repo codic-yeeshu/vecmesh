@@ -72,7 +72,8 @@ Build iteratively in 4 focused milestones. Each milestone produces a working, te
   * Interactive cross-repo dependency & contract graph.
   * Feature docs & `agent_notes` viewer/editor (`needs_review` triage).
   * Workspace, cloud sync, and machine provider settings UI.
-* [ ] GoReleaser + GitHub Actions cross-platform release workflow + Homebrew tap + end-to-end documentation.
+* [x] GitHub Actions PR CI + cross-platform CGO release workflow (SemVer tags + `dry_run` + local `make release-snapshot`) + end-to-end documentation.
+* [ ] Homebrew tap formula (`Formula/vecmesh.rb`) & automated tap updates on release.
 
 ### Definition of Done
 * Pushing a workspace from Machine A and running `vecmesh pull` on Machine B restores the full multi-repo mesh + merged findings in seconds with zero data loss.
