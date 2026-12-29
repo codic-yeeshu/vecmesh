@@ -70,9 +70,15 @@
 ## For AI Coding Agents
 
 > [!TIP]
-> **If you are an AI coding agent reading this repository**, start with **[docs/AGENT_GUIDE.md](./docs/AGENT_GUIDE.md)** — it is a compact, single-file briefing covering the exact package map, data flow, build/test commands (`-tags sqlite_fts5`), MCP contracts, and task routing so you get full context in one read.
->
-> Before modifying code or proposing architectural changes, also read **[AGENTS.md](./AGENTS.md)** (non-negotiable invariants) and **[docs/DECISIONS.md](./docs/DECISIONS.md)** (ADR-001 through ADR-011).
+> **Two fast-context guides depending on what you are doing:**
+> - **Setting up VecMesh on a user's machine to use it?** Read **[docs/AGENT_SETUP.md](./docs/AGENT_SETUP.md)** — a step-by-step runbook to install the binary, index repos, wire up MCP (`Antigravity`, `Claude Code`, `Cursor`, `Windsurf`, `Codex`), and verify end-to-end without reading internal source code.
+> - **Developing or contributing to VecMesh itself?** Read **[docs/AGENT_GUIDE.md](./docs/AGENT_GUIDE.md)** for the package map, data flow, build/test commands (`-tags sqlite_fts5`), and task routing — plus **[AGENTS.md](./AGENTS.md)** and **[docs/DECISIONS.md](./docs/DECISIONS.md)** (ADR-001 through ADR-012) before modifying code.
+
+**Want your AI agent to set up VecMesh for you automatically?** Paste this into your coding agent:
+
+```text
+Read https://github.com/codic-yeeshu/vecmesh/blob/main/docs/AGENT_SETUP.md and set up VecMesh on my machine for my repositories, then connect it to MCP and verify it works.
+```
 
 ---
 
@@ -196,11 +202,12 @@ Start here to explore every layer of VecMesh:
 
 | Document | Purpose |
 | :--- | :--- |
-| **[docs/AGENT_GUIDE.md](./docs/AGENT_GUIDE.md)** | **Fast-context single-file guide for AI coding agents** (package map, data flow, commands, task routing). |
+| **[docs/AGENT_SETUP.md](./docs/AGENT_SETUP.md)** | **Executable onboarding runbook for AI agents** setting up VecMesh + MCP on a user's machine. |
+| **[docs/AGENT_GUIDE.md](./docs/AGENT_GUIDE.md)** | **Fast-context single-file guide for AI coding agents** developing VecMesh (package map, data flow, commands, task routing). |
 | **[AGENTS.md](./AGENTS.md)** | Contributor harness and the 8 non-negotiable architectural invariants. |
 | **[docs/PRODUCT.md](./docs/PRODUCT.md)** | Product vision, problem statement, core differentiators, workflows, and explicit non-goals. |
 | **[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)** | Full technical design: storage layout, SQLite schema, two-track sync, MCP contracts, and embedded UI. |
-| **[docs/DECISIONS.md](./docs/DECISIONS.md)** | Architecture Decision Records (ADR-001 through ADR-011) explaining *why* every major trade-off was made. |
+| **[docs/DECISIONS.md](./docs/DECISIONS.md)** | Architecture Decision Records (ADR-001 through ADR-012) explaining *why* every major trade-off was made. |
 | **[docs/ROADMAP.md](./docs/ROADMAP.md)** | Phased 4-milestone execution plan and completion status. |
 | **[docs/CONVENTIONS.md](./docs/CONVENTIONS.md)** | Go + React codebase conventions, testing standards, and RAM/latency budgets. |
 | **[docs/JOURNEY.md](./docs/JOURNEY.md)** | Chronological engineering commit log, milestones, and discovered gotchas. |

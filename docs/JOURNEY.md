@@ -171,3 +171,13 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
 * **Key files:** `.github/workflows/{ci,release}.yml`, `Makefile`, `internal/mcp/server.go`, `cmd/vecmesh/main.go`, `.gitignore`, `docs/{DECISIONS,ROADMAP,JOURNEY}.md`
 * **Why / Notes / Gotchas:**
   * In `release.yml`, `download-artifact` with `pattern: release-*` would also match `release-web-dist` if not scoped cleanly — keep UI artifact named `web-dist-release` (not `release-*`) so `publish` only downloads the 4 `.tar.gz` target artifacts!
+
+### 2026-12-29 — `agent-setup-guide` — End-User AI Agent Setup & MCP Onboarding Runbook (`docs/AGENT_SETUP.md`)
+* **Milestone:** Milestone 4 (Documentation & Onboarding)
+* **What changed:**
+  * Created `docs/AGENT_SETUP.md`, a focused executable runbook for AI coding agents asked by a user to install, configure, sync, and connect VecMesh over MCP on their machine — without needing to read internal codebase architecture or ADRs.
+  * Covered preflight questions, GitHub Releases binary install with SHA-256 verification + source build fallback, workspace/AI setup, MCP merge snippets for Claude Code / Antigravity / Cursor / Windsurf / Codex, end-to-end verification, optional encrypted cloud sync (`identity.age` safety rules), and troubleshooting.
+  * Updated `README.md` to split the "For AI Coding Agents" section clearly between user setup (`docs/AGENT_SETUP.md`) and repo development (`docs/AGENT_GUIDE.md`), added a copy-paste prompt for users, and updated the Documentation Map.
+* **Key files:** `docs/AGENT_SETUP.md`, `README.md`, `docs/JOURNEY.md`
+* **Why / Notes / Gotchas:**
+  * Keeping user-setup instructions separate from `docs/AGENT_GUIDE.md` prevents third-party agents installing VecMesh from burning context tokens on internal SQLite/Go implementation details.
