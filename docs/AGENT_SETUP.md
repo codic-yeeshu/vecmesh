@@ -4,6 +4,8 @@
 >
 > You do **not** need to read VecMesh's Go/React source code or architecture docs to set it up. Follow Steps 0–5 below in order.
 >
+> **Tip:** Once the `vecmesh` binary is installed, you can also run **`vecmesh setup`** in the terminal at any time to print live machine state, the resolved absolute binary path, ready-to-merge MCP configs, and key gotchas offline.
+>
 > *(If you are instead developing or modifying the VecMesh codebase itself, read [docs/AGENT_GUIDE.md](./AGENT_GUIDE.md) and [AGENTS.md](../AGENTS.md).)*
 
 ---
@@ -154,13 +156,20 @@ Check indexing results:
 
 ## Step 4 — Connect `vecmesh mcp` to the User's Coding Agent
 
-Resolve the exact binary path first (`VECMESH_BIN="$(command -v vecmesh || echo "$HOME/.local/bin/vecmesh")"`), then **merge** the config for the user's host:
+Resolve the exact binary path first (`VECMESH_BIN="$(command -v vecmesh || echo "$HOME/.local/bin/vecmesh")"`), or run `"$VECMESH_BIN" setup` to print ready-to-merge configs with the resolved path filled in.
+
+**Recommended (Unpinned Global Config — `"args": ["mcp"]`):**
+- Works across multiple parallel sessions on different projects: auto-detects the workspace from the open folder (`cwd`).
+- If a repo belongs to 2+ workspaces (or the user chats outside a repo), VecMesh never guesses alphabetically — all 7 MCP tools accept an optional `workspace` parameter so the user can tell the agent which workspace to target at runtime.
+
+**Optional (Strictly Pinned Config — `"args": ["mcp", "--workspace", "<workspace>"]`):**
+- Use in project-local configs (`.mcp.json` / `.cursor/mcp.json`) or when hard single-workspace isolation is desired (cross-workspace tool calls are rejected when pinned).
 
 ### Claude Code
 ```bash
-claude mcp add vecmesh -- "$VECMESH_BIN" mcp --workspace <workspace>
+claude mcp add vecmesh -- "$VECMESH_BIN" mcp
 ```
-*(Or merge into `~/.claude.json` / project `.mcp.json` using the standard JSON block below.)*
+*(Or pass `mcp --workspace <workspace>` to pin strictly to one workspace.)*
 
 ### Antigravity / Cursor / Windsurf / Generic `stdio` MCP Hosts
 - **Cursor:** `~/.cursor/mcp.json` (global) or `<project>/.cursor/mcp.json`
@@ -172,7 +181,7 @@ claude mcp add vecmesh -- "$VECMESH_BIN" mcp --workspace <workspace>
   "mcpServers": {
     "vecmesh": {
       "command": "/ABSOLUTE/PATH/TO/vecmesh",
-      "args": ["mcp", "--workspace", "<workspace>"]
+      "args": ["mcp"]
     }
   }
 }
@@ -182,7 +191,7 @@ claude mcp add vecmesh -- "$VECMESH_BIN" mcp --workspace <workspace>
 ```toml
 [mcp_servers.vecmesh]
 command = "/ABSOLUTE/PATH/TO/vecmesh"
-args = ["mcp", "--workspace", "<workspace>"]
+args = ["mcp"]
 ```
 
 > **Note:** `vecmesh mcp` runs on-demand over `stdio` (~20–40 MB active, **0 MB idle RAM**). If the user uses API embeddings (`GEMINI_API_KEY` / `OPENAI_API_KEY`) and wants hybrid vector search inside MCP queries, ensure that env var is exported in the user's shell or added to the MCP server's local-only `env` block (never commit keys into a git-tracked `.mcp.json`).

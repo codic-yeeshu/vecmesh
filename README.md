@@ -80,6 +80,8 @@
 Read https://github.com/codic-yeeshu/vecmesh/blob/main/docs/AGENT_SETUP.md and set up VecMesh on my machine for my repositories, then connect it to MCP and verify it works.
 ```
 
+Already installed the `vecmesh` binary? Run **`vecmesh setup`** anytime in your terminal to print live machine state, your resolved binary path, ready-to-merge MCP configs, and all key gotchas offline.
+
 ---
 
 ## Why VecMesh?
@@ -156,18 +158,20 @@ export GEMINI_API_KEY="your-key"
 
 ### 4. Connect Your AI Coding Agent (MCP over `stdio`)
 
-Add VecMesh to your MCP host config (Antigravity, Claude Code, Cursor, Codex, Windsurf):
+Add VecMesh to your MCP host config (Antigravity, Claude Code, Cursor, Codex, Windsurf). Run `./bin/vecmesh setup` to print a ready-to-merge block with your exact binary path:
 
 ```json
 {
   "mcpServers": {
     "vecmesh": {
       "command": "/absolute/path/to/vecmesh/bin/vecmesh",
-      "args": ["mcp", "--workspace", "my-workspace"]
+      "args": ["mcp"]
     }
   }
 }
 ```
+
+> **Multi-workspace tip:** Omitting `--workspace` (above) lets one global MCP config auto-detect the workspace from your open repo folder and lets you specify a workspace at runtime if a repo belongs to multiple workspaces. Pass `["mcp", "--workspace", "my-workspace"]` to strictly lock the MCP process to one workspace.
 
 ### 5. Optional Encrypted BYO Cloud Sync (`zstd` + `age`)
 

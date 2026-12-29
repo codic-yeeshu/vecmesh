@@ -34,7 +34,7 @@ const (
 	maxDisplayBytes    = 2048
 )
 
-const serverInstructions = "VecMesh indexes origin/main (not uncommitted local edits) into a fast AST call graph, FTS5 + sqlite-vec hybrid search, cross-repo service contracts (workspace-links.db), feature summaries, and self-healing agent findings. Prefer get_workspace_overview, search_context (with include_linked=true for cross-repo queries), trace_impact (with cross_repo=true for microservice blast radius), and get_feature before broad grep/find scans. Call save_finding to persist verified file-pinned discoveries and link_repos to declare manual cross-repo links. Always check the [vecmesh] footer at the bottom of each response: if it reports STALE ON DISK files, read those live files from disk before relying on indexed snippets or editing."
+const serverInstructions = "VecMesh indexes origin/main (not uncommitted local edits) into a fast AST call graph, FTS5 + sqlite-vec hybrid search, cross-repo service contracts (workspace-links.db), feature summaries, and self-healing agent findings. Prefer get_workspace_overview, search_context (with include_linked=true for cross-repo queries), trace_impact (with cross_repo=true for microservice blast radius), and get_feature before broad grep/find scans. Call save_finding to persist verified file-pinned discoveries and link_repos to declare manual cross-repo links. If a tool reports multiple matching workspaces or no active workspace and the server is unpinned (no --workspace flag), ask the user which workspace to target and pass it via the optional workspace parameter. Always check the [vecmesh] footer at the bottom of each response: if it reports STALE ON DISK files, read those live files from disk before relying on indexed snippets or editing."
 
 type Server struct {
 	home        string
@@ -72,6 +72,7 @@ func (s *Server) addQueryTokens(n int) {
 
 type SearchContextInput struct {
 	Query         string `json:"query" jsonschema:"Keyword, symbol, or semantic query to search in the indexed codebase"`
+	Workspace     string `json:"workspace,omitempty" jsonschema:"Optional workspace name (only allowed when vecmesh mcp is launched unpinned without --workspace)"`
 	Repo          string `json:"repo,omitempty" jsonschema:"Optional repository name inside the workspace; defaults to current repo or all repos"`
 	IncludeLinked bool   `json:"include_linked,omitempty" jsonschema:"When true, also search directly linked peer repositories from workspace-links.db"`
 	Limit         int    `json:"limit,omitempty" jsonschema:"Maximum number of results to return (default 10, max 50)"`
@@ -79,24 +80,27 @@ type SearchContextInput struct {
 
 type TraceImpactInput struct {
 	SymbolOrFile string `json:"symbol_or_file" jsonschema:"Symbol name, qualified name, or repository-relative file path to trace"`
+	Workspace    string `json:"workspace,omitempty" jsonschema:"Optional workspace name (only allowed when vecmesh mcp is launched unpinned without --workspace)"`
 	Repo         string `json:"repo,omitempty" jsonschema:"Repository name inside the workspace; defaults to current repo or sole repo"`
 	Depth        int    `json:"depth,omitempty" jsonschema:"Maximum call-graph hop depth (default 2, max 5)"`
 	CrossRepo    bool   `json:"cross_repo,omitempty" jsonschema:"When true, lazily ATTACH linked repo DBs via workspace-links.db to trace cross-service API/queue/RPC impact"`
 }
 
 type GetWorkspaceOverviewInput struct {
-	Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace name; defaults to active workspace"`
+	Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace name (only allowed when vecmesh mcp is launched unpinned without --workspace)"`
 }
 
 type LinkReposInput struct {
-	SrcRepo  string `json:"src_repo" jsonschema:"Source/caller repository name registered in the workspace"`
-	DstRepo  string `json:"dst_repo" jsonschema:"Destination/provider repository name registered in the workspace"`
-	Protocol string `json:"protocol" jsonschema:"Protocol: http, graphql, grpc, queue, db, package, rpc, event, or other"`
-	Detail   string `json:"detail" jsonschema:"Concise description of the link (e.g. 'POST /api/orders/{param} -> OrderHandler')"`
+	SrcRepo   string `json:"src_repo" jsonschema:"Source/caller repository name registered in the workspace"`
+	DstRepo   string `json:"dst_repo" jsonschema:"Destination/provider repository name registered in the workspace"`
+	Protocol  string `json:"protocol" jsonschema:"Protocol: http, graphql, grpc, queue, db, package, rpc, event, or other"`
+	Detail    string `json:"detail" jsonschema:"Concise description of the link (e.g. 'POST /api/orders/{param} -> OrderHandler')"`
+	Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace name (only allowed when vecmesh mcp is launched unpinned without --workspace)"`
 }
 
 type GetFeatureInput struct {
 	NameOrDomain string `json:"name_or_domain" jsonschema:"Feature name, module path, or domain keyword (e.g. 'internal/store', 'billing')"`
+	Workspace    string `json:"workspace,omitempty" jsonschema:"Optional workspace name (only allowed when vecmesh mcp is launched unpinned without --workspace)"`
 	Repo         string `json:"repo,omitempty" jsonschema:"Optional repository name inside the workspace; defaults to current repo or all repos"`
 }
 
@@ -104,16 +108,33 @@ type SaveFindingInput struct {
 	Title       string   `json:"title" jsonschema:"Short title summarizing the non-obvious discovery or invariant"`
 	Body        string   `json:"body" jsonschema:"Markdown details explaining the quirk, invariant, or architectural decision"`
 	PinnedFiles []string `json:"pinned_files" jsonschema:"Repository-relative file paths this finding depends on (used for automatic staleness detection)"`
+	Workspace   string   `json:"workspace,omitempty" jsonschema:"Optional workspace name (only allowed when vecmesh mcp is launched unpinned without --workspace)"`
 	Repo        string   `json:"repo,omitempty" jsonschema:"Repository name inside the workspace; defaults to current repo or sole repo"`
 	Scope       string   `json:"scope,omitempty" jsonschema:"Scope of the finding: repo, feature, or symbol (default: repo)"`
 }
 
 type SyncStatusInput struct {
-	Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace name; defaults to active workspace"`
+	Workspace string `json:"workspace,omitempty" jsonschema:"Optional workspace name (only allowed when vecmesh mcp is launched unpinned without --workspace)"`
 }
 
 func New(home, workspace, cwd string) *Server {
 	return &Server{home: home, workspace: workspace, cwd: cwd}
+}
+
+// resolveWorkspace selects the target workspace for a tool call.
+// If the MCP server was launched pinned (`vecmesh mcp --workspace <ws>`), cross-workspace
+// overrides are rejected to preserve strict isolation. When launched unpinned (`vecmesh mcp`),
+// callers may pass an optional workspace name (useful when outside a repo or when a repo
+// belongs to multiple workspaces).
+func (s *Server) resolveWorkspace(requested string) (config.WorkspaceConfig, string, error) {
+	req := strings.TrimSpace(requested)
+	if s.workspace != "" {
+		if req != "" && req != s.workspace {
+			return config.WorkspaceConfig{}, "", fmt.Errorf("server is pinned to workspace %q", s.workspace)
+		}
+		return config.ResolveWorkspace(s.home, s.workspace, s.cwd)
+	}
+	return config.ResolveWorkspace(s.home, req, s.cwd)
 }
 
 // Build creates a configured MCP server ready to run on StdioTransport or InMemoryTransport.
@@ -171,7 +192,7 @@ func (s *Server) handleSearchContext(ctx context.Context, _ *mcp.CallToolRequest
 	if strings.TrimSpace(in.Query) == "" {
 		return nil, nil, fmt.Errorf("query is required")
 	}
-	ws, cwdRepo, err := config.ResolveWorkspace(s.home, s.workspace, s.cwd)
+	ws, cwdRepo, err := s.resolveWorkspace(in.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -331,7 +352,7 @@ func (s *Server) handleTraceImpact(ctx context.Context, _ *mcp.CallToolRequest, 
 	if strings.TrimSpace(in.SymbolOrFile) == "" {
 		return nil, nil, fmt.Errorf("symbol_or_file is required")
 	}
-	ws, cwdRepo, err := config.ResolveWorkspace(s.home, s.workspace, s.cwd)
+	ws, cwdRepo, err := s.resolveWorkspace(in.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -626,15 +647,7 @@ func (s *Server) appendCrossRepoImpact(ctx context.Context, b *strings.Builder, 
 }
 
 func (s *Server) handleGetWorkspaceOverview(ctx context.Context, _ *mcp.CallToolRequest, in GetWorkspaceOverviewInput) (*mcp.CallToolResult, any, error) {
-	wsName := s.workspace
-	if wsName != "" {
-		if req := strings.TrimSpace(in.Workspace); req != "" && req != wsName {
-			return nil, nil, fmt.Errorf("server is pinned to workspace %q", wsName)
-		}
-	} else {
-		wsName = in.Workspace
-	}
-	ws, _, err := config.ResolveWorkspace(s.home, wsName, s.cwd)
+	ws, _, err := s.resolveWorkspace(in.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -695,7 +708,7 @@ func (s *Server) handleGetWorkspaceOverview(ctx context.Context, _ *mcp.CallTool
 }
 
 func (s *Server) handleLinkRepos(ctx context.Context, _ *mcp.CallToolRequest, in LinkReposInput) (*mcp.CallToolResult, any, error) {
-	ws, _, err := config.ResolveWorkspace(s.home, s.workspace, s.cwd)
+	ws, _, err := s.resolveWorkspace(in.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -728,7 +741,7 @@ func (s *Server) handleLinkRepos(ctx context.Context, _ *mcp.CallToolRequest, in
 }
 
 func (s *Server) handleGetFeature(ctx context.Context, _ *mcp.CallToolRequest, in GetFeatureInput) (*mcp.CallToolResult, any, error) {
-	ws, cwdRepo, err := config.ResolveWorkspace(s.home, s.workspace, s.cwd)
+	ws, cwdRepo, err := s.resolveWorkspace(in.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -798,7 +811,7 @@ func (s *Server) handleSaveFinding(ctx context.Context, _ *mcp.CallToolRequest, 
 	if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Body) == "" {
 		return nil, nil, fmt.Errorf("title and body are required")
 	}
-	ws, cwdRepo, err := config.ResolveWorkspace(s.home, s.workspace, s.cwd)
+	ws, cwdRepo, err := s.resolveWorkspace(in.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -896,15 +909,7 @@ func (s *Server) handleSaveFinding(ctx context.Context, _ *mcp.CallToolRequest, 
 }
 
 func (s *Server) handleSyncStatus(ctx context.Context, _ *mcp.CallToolRequest, in SyncStatusInput) (*mcp.CallToolResult, any, error) {
-	wsName := s.workspace
-	if wsName != "" {
-		if req := strings.TrimSpace(in.Workspace); req != "" && req != wsName {
-			return nil, nil, fmt.Errorf("server is pinned to workspace %q", wsName)
-		}
-	} else {
-		wsName = in.Workspace
-	}
-	ws, _, err := config.ResolveWorkspace(s.home, wsName, s.cwd)
+	ws, _, err := s.resolveWorkspace(in.Workspace)
 	if err != nil {
 		return nil, nil, err
 	}

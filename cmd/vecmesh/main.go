@@ -68,6 +68,8 @@ func run(ctx context.Context, args []string) error {
 		return cmdMCP(ctx, home, args[1:])
 	case "status":
 		return cmdStatus(ctx, home, args[1:])
+	case "setup":
+		return cmdSetup(home, args[1:])
 	case "version", "--version", "-v":
 		fmt.Printf("vecmesh %s (commit %s, built %s)\n", mcpserver.Version, mcpserver.Commit, mcpserver.BuildDate)
 		return nil
@@ -746,8 +748,14 @@ Commands:
   status [--workspace <ws>]
       Show workspace repos, indexed SHAs, AST/vector/feature/commit/note counts.
 
+  setup [--workspace <ws>]
+      Print live machine state, ready-to-merge MCP configs, setup commands, and
+      key gotchas (for humans or AI coding agents onboarding VecMesh).
+
   mcp [--workspace <ws>]
       Start the stdio MCP server (stdout is reserved for JSON-RPC messages).
+      Omit --workspace for auto-detect + runtime workspace selection; pass
+      --workspace <ws> to lock the MCP server strictly to one workspace.
 
   version
       Print the vecmesh version.
