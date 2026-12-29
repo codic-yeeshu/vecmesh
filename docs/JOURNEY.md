@@ -191,3 +191,13 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
 * **Key files:** `internal/config/{config,config_test}.go`, `cmd/vecmesh/main.go`, `internal/ui/server.go`, `web/src/{types.ts,tabs/SettingsTab.tsx}`, `README.md`, `docs/AGENT_SETUP.md`, `docs/JOURNEY.md`
 * **Why / Notes / Gotchas:**
   * Eliminates silent wrong-workspace syncs/pushes when running CLI commands outside a repo (e.g., from `~`) across multi-workspace setups, while preserving full opt-in convenience via `vecmesh config set use_default_workspace true`.
+
+### 2026-12-29 — `setup-and-mcp-workspace-select` — `vecmesh setup` Command & Optional Unpinned MCP Workspace Selection
+* **Milestone:** Milestone 4 (Onboarding & Multi-Workspace MCP Ergonomics)
+* **What changed:**
+  * Added unified `s.resolveWorkspace(in.Workspace)` in `internal/mcp/server.go` and exposed an optional `workspace` parameter across all 7 MCP tools (`search_context`, `trace_impact`, `get_workspace_overview`, `link_repos`, `get_feature`, `save_finding`, `sync_status`): when launched unpinned (`vecmesh mcp`), callers can target any local workspace at runtime (resolving multi-workspace repo ambiguity or outside-repo chats); when launched pinned (`vecmesh mcp --workspace <ws>`), cross-workspace overrides are strictly rejected.
+  * Added `vecmesh setup [--workspace <ws>]` (`cmd/vecmesh/setup.go`) printing live machine state (binary path, workspaces, `use_default_workspace`, masked AI key status), ready-to-merge MCP configs, and a concise Architecture & Key Gotchas reference covering daemonless 0-MB RAM, workspace isolation, parallel sessions, additive multi-protocol links, and combined `get_feature` retrieval.
+  * Added regression tests (`internal/mcp/workspace_select_test.go`, `cmd/vecmesh/main_test.go`) and updated `README.md` & `docs/AGENT_SETUP.md`.
+* **Key files:** `internal/mcp/{server,workspace_select_test}.go`, `cmd/vecmesh/{main,setup,main_test}.go`, `README.md`, `docs/AGENT_SETUP.md`, `docs/JOURNEY.md`
+* **Why / Notes / Gotchas:**
+  * Unpinned global MCP (`args: ["mcp"]`) gives seamless multi-session auto-detection + runtime chat disambiguation, while pinned MCP (`args: ["mcp", "--workspace", "<ws>"]`) preserves strict single-workspace security isolation.
