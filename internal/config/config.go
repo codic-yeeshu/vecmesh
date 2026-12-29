@@ -16,8 +16,9 @@ var validSlugRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 // MachineConfig lives at ~/.vecmesh/config.yaml and is never synced to cloud.
 type MachineConfig struct {
-	DefaultWorkspace string   `yaml:"default_workspace,omitempty"`
-	AI               AIConfig `yaml:"ai"`
+	DefaultWorkspace    string   `yaml:"default_workspace,omitempty"`
+	UseDefaultWorkspace bool     `yaml:"use_default_workspace"`
+	AI                  AIConfig `yaml:"ai"`
 }
 
 type AIConfig struct {
@@ -235,13 +236,15 @@ func InitWorkspace(home, name string) (WorkspaceConfig, error) {
 		return WorkspaceConfig{}, err
 	}
 
-	mc, err := LoadMachineConfig(home)
-	if err != nil {
-		return WorkspaceConfig{}, err
-	}
-	mc.DefaultWorkspace = name
-	if err := SaveMachineConfig(home, mc); err != nil {
-		return WorkspaceConfig{}, err
+	// Ensure machine config exists on disk without silently hijacking default_workspace.
+	if _, err := os.Stat(MachineConfigPath(home)); errors.Is(err, os.ErrNotExist) {
+		mc, err := LoadMachineConfig(home)
+		if err != nil {
+			return WorkspaceConfig{}, err
+		}
+		if err := SaveMachineConfig(home, mc); err != nil {
+			return WorkspaceConfig{}, err
+		}
 	}
 	return ws, nil
 }
@@ -347,7 +350,10 @@ func (ws WorkspaceConfig) FindRepo(name string) (RepoConfig, bool) {
 	return RepoConfig{}, false
 }
 
-// ResolveWorkspace finds the workspace to operate on using explicit name, cwd match, default_workspace, or sole workspace.
+// ResolveWorkspace finds the workspace to operate on using:
+//  1. Explicit --workspace name (always wins).
+//  2. Unambiguous match of cwd against a registered repository path.
+//  3. Opt-in default_workspace fallback (only when use_default_workspace is true).
 func ResolveWorkspace(home, explicit, cwd string) (WorkspaceConfig, string, error) {
 	if explicit != "" {
 		ws, err := LoadWorkspace(home, explicit)
@@ -362,14 +368,32 @@ func ResolveWorkspace(home, explicit, cwd string) (WorkspaceConfig, string, erro
 			}
 			names, err := ListWorkspaces(home)
 			if err == nil {
+				type cwdMatch struct {
+					ws       WorkspaceConfig
+					repoName string
+				}
+				var matches []cwdMatch
 				for _, name := range names {
 					ws, err := LoadWorkspace(home, name)
 					if err != nil {
 						continue
 					}
 					if repoName := matchRepoForDir(ws, absCwd); repoName != "" {
-						return ws, repoName, nil
+						matches = append(matches, cwdMatch{ws: ws, repoName: repoName})
 					}
+				}
+				if len(matches) == 1 {
+					return matches[0].ws, matches[0].repoName, nil
+				}
+				if len(matches) > 1 {
+					wsNames := make([]string, len(matches))
+					for i, m := range matches {
+						wsNames[i] = m.ws.Name
+					}
+					return WorkspaceConfig{}, "", fmt.Errorf(
+						"repository %q belongs to multiple workspaces (%s); pass --workspace <name> (e.g. --workspace %s)",
+						absCwd, strings.Join(wsNames, ", "), wsNames[0],
+					)
 				}
 			}
 		}
@@ -379,7 +403,7 @@ func ResolveWorkspace(home, explicit, cwd string) (WorkspaceConfig, string, erro
 	if err != nil {
 		return WorkspaceConfig{}, "", err
 	}
-	if mc.DefaultWorkspace != "" {
+	if mc.UseDefaultWorkspace && mc.DefaultWorkspace != "" {
 		ws, err := LoadWorkspace(home, mc.DefaultWorkspace)
 		if err == nil {
 			return ws, matchRepoForDir(ws, cwd), nil
@@ -390,14 +414,22 @@ func ResolveWorkspace(home, explicit, cwd string) (WorkspaceConfig, string, erro
 	if err != nil {
 		return WorkspaceConfig{}, "", err
 	}
-	if len(names) == 1 {
-		ws, err := LoadWorkspace(home, names[0])
-		return ws, matchRepoForDir(ws, cwd), err
-	}
 	if len(names) == 0 {
 		return WorkspaceConfig{}, "", errors.New("no workspaces found; run 'vecmesh init <name>' first")
 	}
-	return WorkspaceConfig{}, "", fmt.Errorf("multiple workspaces (%s); pass --workspace", strings.Join(names, ", "))
+
+	exampleWS := names[0]
+	return WorkspaceConfig{}, "", fmt.Errorf(
+		"not inside any registered VecMesh workspace repository.\n"+
+			"Available workspaces: %s\n\n"+
+			"Choose a workspace using one of:\n"+
+			"  1. Pass --workspace <name>   (e.g. vecmesh status --workspace %s)\n"+
+			"  2. cd into a registered repository directory\n"+
+			"  3. Enable default workspace fallback:\n"+
+			"       vecmesh config set default_workspace %s\n"+
+			"       vecmesh config set use_default_workspace true",
+		strings.Join(names, ", "), exampleWS, exampleWS,
+	)
 }
 
 func matchRepoForDir(ws WorkspaceConfig, cwd string) string {

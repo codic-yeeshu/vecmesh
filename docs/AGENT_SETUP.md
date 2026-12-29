@@ -125,7 +125,7 @@ VecMesh defaults to Gemini (`gemini-embedding-2` @ `1536` dims + `gemini-3.5-fla
 "$VECMESH" config set ai.summarizer_provider none
 
 # Optional daily token budget guardrail (0 = unlimited)
-"$VECMESH" config set policy.daily_token_budget 200000
+"$VECMESH" config set policy.daily_token_budget 200000 --workspace <workspace>
 ```
 
 API keys are read from environment variables (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `OLLAMA_HOST`) — never written to `config.yaml`.
@@ -217,10 +217,10 @@ VecMesh auto-extracts HTTP, gRPC, GraphQL, queue, SQL, and Prisma contracts acro
 Default is `sync.provider = none` (100% local). Only run this if the user wants multi-machine sync over their own S3, Cloudflare R2, GCS (S3-interop), or MinIO bucket:
 
 ```bash
-"$VECMESH" config set sync.provider r2              # s3 | r2 | gcs | minio
-"$VECMESH" config set sync.bucket my-vecmesh-bucket
-"$VECMESH" config set sync.endpoint https://<account>.r2.cloudflarestorage.com
-"$VECMESH" config set sync.region auto
+"$VECMESH" config set sync.provider r2 --workspace <workspace>              # s3 | r2 | gcs | minio
+"$VECMESH" config set sync.bucket my-vecmesh-bucket --workspace <workspace>
+"$VECMESH" config set sync.endpoint https://<account>.r2.cloudflarestorage.com --workspace <workspace>
+"$VECMESH" config set sync.region auto --workspace <workspace>
 
 # Requires standard S3 credentials in env: AWS_ACCESS_KEY_ID & AWS_SECRET_ACCESS_KEY
 "$VECMESH" push --workspace <workspace>

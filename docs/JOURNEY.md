@@ -181,3 +181,13 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
 * **Key files:** `docs/AGENT_SETUP.md`, `README.md`, `docs/JOURNEY.md`
 * **Why / Notes / Gotchas:**
   * Keeping user-setup instructions separate from `docs/AGENT_GUIDE.md` prevents third-party agents installing VecMesh from burning context tokens on internal SQLite/Go implementation details.
+
+### 2026-12-29 — `opt-in-default-workspace` — Opt-In Default Workspace Fallback (`use_default_workspace: false` by Default)
+* **Milestone:** Milestone 4 (CLI & Multi-Workspace Safety)
+* **What changed:**
+  * Added `use_default_workspace` (`bool`, default `false`) to `MachineConfig` (`internal/config/config.go`) and stopped `InitWorkspace` from silently hijacking `default_workspace` whenever a new workspace is created.
+  * Updated `ResolveWorkspace` to resolve strictly via (1) explicit `--workspace`, (2) unambiguous `cwd` repo match (returning a clear disambiguation error if the same repo belongs to multiple workspaces), and (3) `default_workspace` only when `use_default_workspace` is explicitly `true`; otherwise prints available workspaces and exact commands to pick one or opt in.
+  * Added `--workspace <ws>` support to `vecmesh config [show | set ...]` (for workspace-scoped `sync.*`/`policy.*` keys), added `use_default_workspace` / `default_workspace` management to CLI + `/api/config` + `SettingsTab.tsx`, and updated tests and docs.
+* **Key files:** `internal/config/{config,config_test}.go`, `cmd/vecmesh/main.go`, `internal/ui/server.go`, `web/src/{types.ts,tabs/SettingsTab.tsx}`, `README.md`, `docs/AGENT_SETUP.md`, `docs/JOURNEY.md`
+* **Why / Notes / Gotchas:**
+  * Eliminates silent wrong-workspace syncs/pushes when running CLI commands outside a repo (e.g., from `~`) across multi-workspace setups, while preserving full opt-in convenience via `vecmesh config set use_default_workspace true`.
