@@ -132,19 +132,19 @@ make build
 
 ```bash
 ./bin/vecmesh init my-workspace
-./bin/vecmesh add /path/to/web-app   --role "Next.js frontend"
-./bin/vecmesh add /path/to/order-api --role "Go orders API"
+./bin/vecmesh add /path/to/web-app   --workspace my-workspace --role "Next.js frontend"
+./bin/vecmesh add /path/to/order-api --workspace my-workspace --role "Go orders API"
 
 # Fast, $0 local AST + FTS5 + cross-repo contract sync
-./bin/vecmesh sync --ast-only
+./bin/vecmesh sync --workspace my-workspace --ast-only
 
 # Or include optional embeddings + module summaries (Gemini, OpenAI, or local Ollama)
 export GEMINI_API_KEY="your-key"
-./bin/vecmesh sync --bg
+./bin/vecmesh sync --workspace my-workspace --bg
 
 # Optional: add a manual cross-repo edge and inspect workspace health
-./bin/vecmesh link web-app order-api --protocol http --detail "Checkout -> POST /api/orders"
-./bin/vecmesh status
+./bin/vecmesh link web-app order-api --workspace my-workspace --protocol http --detail "Checkout -> POST /api/orders"
+./bin/vecmesh status --workspace my-workspace
 ```
 
 ### 3. Launch the Embedded Control Plane UI
@@ -172,12 +172,12 @@ Add VecMesh to your MCP host config (Antigravity, Claude Code, Cursor, Codex, Wi
 ### 5. Optional Encrypted BYO Cloud Sync (`zstd` + `age`)
 
 ```bash
-./bin/vecmesh config set sync.provider r2
-./bin/vecmesh config set sync.bucket my-vecmesh-bucket
-./bin/vecmesh config set sync.endpoint https://<account>.r2.cloudflarestorage.com
+./bin/vecmesh config set sync.provider r2 --workspace my-workspace
+./bin/vecmesh config set sync.bucket my-vecmesh-bucket --workspace my-workspace
+./bin/vecmesh config set sync.endpoint https://<account>.r2.cloudflarestorage.com --workspace my-workspace
 
-./bin/vecmesh push   # encrypts snapshots + 3-way merges curated/notes.jsonl & links.jsonl
-./bin/vecmesh pull   # restores on another machine (copy ~/.vecmesh/keys/identity.age)
+./bin/vecmesh push --workspace my-workspace   # encrypts snapshots + 3-way merges curated/notes.jsonl & links.jsonl
+./bin/vecmesh pull --workspace my-workspace   # restores on another machine (copy ~/.vecmesh/keys/identity.age)
 ```
 
 ---

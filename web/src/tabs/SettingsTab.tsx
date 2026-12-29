@@ -192,6 +192,26 @@ export default function SettingsTab({
               onChange={(e) => onMachineCfgChange({ ...machineCfg, ollama_host: e.target.value })}
             />
           </div>
+          <div className="field">
+            <label>Default Workspace Fallback</label>
+            <select
+              value={machineCfg.use_default_workspace ? 'true' : 'false'}
+              onChange={(e) =>
+                onMachineCfgChange({ ...machineCfg, use_default_workspace: e.target.value === 'true' })
+              }
+            >
+              <option value="false">false (explicit --workspace or CWD repo)</option>
+              <option value="true">true (fallback to default workspace)</option>
+            </select>
+          </div>
+          <div className="field">
+            <label>Default Workspace Name</label>
+            <input
+              value={machineCfg.default_workspace}
+              onChange={(e) => onMachineCfgChange({ ...machineCfg, default_workspace: e.target.value })}
+              placeholder="my-workspace"
+            />
+          </div>
         </div>
       </section>
     </form>

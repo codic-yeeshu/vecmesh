@@ -78,6 +78,7 @@ export interface WorkspaceGraph {
 
 export interface MachineConfigView {
   default_workspace: string;
+  use_default_workspace: boolean;
   embedding_provider: string;
   embedding_model: string;
   embedding_dims: number;

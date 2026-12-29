@@ -89,6 +89,7 @@ func cmdInit(home string, args []string) error {
 		return err
 	}
 	fmt.Printf("Initialized workspace %q at %s\n", ws.Name, config.WorkspaceDir(home, ws.Name))
+	fmt.Printf("Next: vecmesh add <repo-path> --workspace %s --role \"short description\"\n", ws.Name)
 	return nil
 }
 
@@ -480,12 +481,20 @@ func cmdReembed(ctx context.Context, home string, args []string) error {
 }
 
 func cmdConfig(home string, args []string) error {
+	fs := flag.NewFlagSet("config", flag.ContinueOnError)
+	wsName := fs.String("workspace", "", "workspace name (for workspace-scoped sync/policy keys)")
+	if err := parseFlagsFlexible(fs, args); err != nil {
+		return err
+	}
+	pos := fs.Args()
+
 	mc, err := config.LoadMachineConfig(home)
 	if err != nil {
 		return err
 	}
-	if len(args) == 0 || args[0] == "show" {
+	if len(pos) == 0 || pos[0] == "show" {
 		fmt.Printf("Machine config (%s):\n", config.MachineConfigPath(home))
+		fmt.Printf("  use_default_workspace:  %v\n", mc.UseDefaultWorkspace)
 		fmt.Printf("  default_workspace:      %s\n", mc.DefaultWorkspace)
 		fmt.Printf("  ai.embedding_provider:  %s\n", mc.AI.EmbeddingProvider)
 		fmt.Printf("  ai.embedding_model:     %s\n", mc.AI.EmbeddingModel)
@@ -497,8 +506,8 @@ func cmdConfig(home string, args []string) error {
 		fmt.Printf("  gemini_key_configured:  %v\n", mc.AI.EffectiveGeminiKey() != "")
 		fmt.Printf("  openai_key_configured:  %v\n", mc.AI.EffectiveOpenAIKey() != "")
 		cwd, _ := os.Getwd()
-		if ws, _, err := config.ResolveWorkspace(home, "", cwd); err == nil {
-			fmt.Printf("\nActive workspace sync (%s):\n", config.WorkspaceConfigPath(home, ws.Name))
+		if ws, _, err := config.ResolveWorkspace(home, *wsName, cwd); err == nil {
+			fmt.Printf("\nWorkspace config (%s):\n", config.WorkspaceConfigPath(home, ws.Name))
 			fmt.Printf("  sync.provider:          %s\n", ws.Sync.Provider)
 			fmt.Printf("  sync.bucket:            %s\n", ws.Sync.Bucket)
 			fmt.Printf("  sync.endpoint:          %s\n", ws.Sync.Endpoint)
@@ -506,16 +515,18 @@ func cmdConfig(home string, args []string) error {
 			fmt.Printf("  sync.prefix:            %s\n", ws.Sync.Prefix)
 			fmt.Printf("  sync.auto_push:         %v\n", ws.Sync.AutoPush)
 			fmt.Printf("  policy.daily_token_budget: %d\n", ws.Policy.DailyTokenBudget)
+		} else if *wsName != "" {
+			return err
 		}
 		return nil
 	}
-	if args[0] != "set" || len(args) != 3 {
-		return errors.New("usage: vecmesh config [show | set <key> <value>]")
+	if pos[0] != "set" || len(pos) != 3 {
+		return errors.New("usage: vecmesh config [show | set <key> <value>] [--workspace <ws>]")
 	}
-	key, val := args[1], args[2]
+	key, val := pos[1], pos[2]
 	if strings.HasPrefix(key, "sync.") || strings.HasPrefix(key, "policy.") {
 		cwd, _ := os.Getwd()
-		ws, _, err := config.ResolveWorkspace(home, "", cwd)
+		ws, _, err := config.ResolveWorkspace(home, *wsName, cwd)
 		if err != nil {
 			return err
 		}
@@ -558,8 +569,20 @@ func cmdConfig(home string, args []string) error {
 		return nil
 	}
 	switch key {
+	case "use_default_workspace":
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return fmt.Errorf("invalid use_default_workspace %q (use true or false)", val)
+		}
+		mc.UseDefaultWorkspace = b
 	case "default_workspace":
-		mc.DefaultWorkspace = val
+		trimmed := strings.TrimSpace(val)
+		if trimmed != "" {
+			if err := config.ValidateSlug("workspace name", trimmed); err != nil {
+				return err
+			}
+		}
+		mc.DefaultWorkspace = trimmed
 	case "ai.embedding_provider":
 		mc.AI.EmbeddingProvider = val
 	case "ai.embedding_model":
@@ -585,6 +608,12 @@ func cmdConfig(home string, args []string) error {
 		return err
 	}
 	fmt.Printf("Updated %s = %s\n", key, val)
+	if key == "default_workspace" && mc.DefaultWorkspace != "" && !mc.UseDefaultWorkspace {
+		fmt.Println("Note: use_default_workspace is currently false; run 'vecmesh config set use_default_workspace true' to enable fallback outside repo directories.")
+	}
+	if key == "use_default_workspace" && mc.UseDefaultWorkspace && mc.DefaultWorkspace == "" {
+		fmt.Println("Note: default_workspace is empty; run 'vecmesh config set default_workspace <workspace>' to pick one.")
+	}
 	return nil
 }
 
@@ -666,11 +695,11 @@ Usage:
 
 Commands:
   init <workspace>
-      Create a new workspace directory, workspace.yaml, and set it as default.
+      Create a new workspace directory and workspace.yaml.
 
   add <repo-path> [--workspace <ws>] [--name <name>] [--branch main] [--role <desc>]
-      Register a local git repository in the active workspace.
-        --workspace  Target workspace (defaults to CWD match or default_workspace)
+      Register a local git repository in a workspace.
+        --workspace  Target workspace (required outside a registered repo unless use_default_workspace=true)
         --name       Repo alias inside the workspace (defaults to folder basename)
         --branch     Branch to track on origin/locally (default: main)
         --role       Short description of the repo's purpose (shown to agents)
@@ -703,12 +732,13 @@ Commands:
   ui [--addr 127.0.0.1:7337]
       Launch the embedded React control plane on localhost (REST + SSE, zero Node.js required).
 
-  config [show | set <key> <value>]
-      Inspect or update machine AI config (~/.vecmesh/config.yaml) or active
-      workspace cloud sync config (workspace.yaml).
-      Machine keys:   ai.embedding_provider, ai.embedding_model, ai.embedding_dims,
+  config [show | set <key> <value>] [--workspace <ws>]
+      Inspect or update machine config (~/.vecmesh/config.yaml) or a workspace's
+      cloud sync/policy config (workspace.yaml).
+      Machine keys:   use_default_workspace (true|false, default false), default_workspace,
+                      ai.embedding_provider, ai.embedding_model, ai.embedding_dims,
                       ai.summarizer_provider, ai.summarizer_model, ai.ollama_host,
-                      ai.openai_base_url, default_workspace
+                      ai.openai_base_url
       Workspace keys: sync.provider (none|s3|r2|gcs|minio), sync.bucket,
                       sync.endpoint, sync.region, sync.prefix, sync.auto_push,
                       policy.daily_token_budget
@@ -733,10 +763,10 @@ Environment:
 
 Quick Start:
   vecmesh init acme
-  vecmesh add ~/work/order-api --role "Go REST API for orders"
-  vecmesh sync --bg
-  vecmesh status
-  vecmesh mcp
+  vecmesh add ~/work/order-api --workspace acme --role "Go REST API for orders"
+  vecmesh sync --workspace acme --bg
+  vecmesh status --workspace acme
+  vecmesh mcp --workspace acme
 `)
 }
 

@@ -191,6 +191,7 @@ func (s *Server) handleMachineConfig(w http.ResponseWriter, r *http.Request) {
 		// Never return raw API keys over HTTP.
 		writeJSON(w, map[string]any{
 			"default_workspace":     mc.DefaultWorkspace,
+			"use_default_workspace": mc.UseDefaultWorkspace,
 			"embedding_provider":    mc.AI.EmbeddingProvider,
 			"embedding_model":       mc.AI.EmbeddingModel,
 			"embedding_dims":        mc.AI.EmbeddingDims,
@@ -203,8 +204,9 @@ func (s *Server) handleMachineConfig(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPut:
 		var in struct {
-			DefaultWorkspace   string `json:"default_workspace"`
-			EmbeddingProvider  string `json:"embedding_provider"`
+			DefaultWorkspace    string `json:"default_workspace"`
+			UseDefaultWorkspace *bool  `json:"use_default_workspace"`
+			EmbeddingProvider   string `json:"embedding_provider"`
 			EmbeddingModel     string `json:"embedding_model"`
 			EmbeddingDims      int    `json:"embedding_dims"`
 			SummarizerProvider string `json:"summarizer_provider"`
@@ -227,6 +229,9 @@ func (s *Server) handleMachineConfig(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			mc.DefaultWorkspace = in.DefaultWorkspace
+		}
+		if in.UseDefaultWorkspace != nil {
+			mc.UseDefaultWorkspace = *in.UseDefaultWorkspace
 		}
 		if in.EmbeddingProvider != "" {
 			mc.AI.EmbeddingProvider = in.EmbeddingProvider
