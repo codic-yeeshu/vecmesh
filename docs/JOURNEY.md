@@ -201,3 +201,13 @@ A chronological, high-signal engineering log of VecMesh's evolution. Every meani
 * **Key files:** `internal/mcp/{server,workspace_select_test}.go`, `cmd/vecmesh/{main,setup,main_test}.go`, `README.md`, `docs/AGENT_SETUP.md`, `docs/JOURNEY.md`
 * **Why / Notes / Gotchas:**
   * Unpinned global MCP (`args: ["mcp"]`) gives seamless multi-session auto-detection + runtime chat disambiguation, while pinned MCP (`args: ["mcp", "--workspace", "<ws>"]`) preserves strict single-workspace security isolation.
+
+### 2026-12-30 — `workflow-auto-semver-tag` — One-Click SemVer Bump & Tagging From GitHub Actions Release UI
+* **Milestone:** Milestone 4 (Release Automation)
+* **What changed:**
+  * Upgraded `.github/workflows/release.yml` `workflow_dispatch` with a `bump` dropdown (`patch` | `minor` | `major` | `custom`) that reads existing tags (`fetch-depth: 0`) and computes the next SemVer version automatically (starting from `v0.0.0`, so `minor` → `v0.1.0`).
+  * Added fail-fast safety guards in `prepare` when `dry_run: false`: requires `main` branch, blocks existing tags before compiling 4 OS targets, and blocks `*-dryrun` versions.
+  * Cleaned dry-run bundle artifact naming to `vecmesh-<version>-bundle`.
+* **Key files:** `.github/workflows/release.yml`, `docs/JOURNEY.md`
+* **Why / Notes / Gotchas:**
+  * Lets you cut and tag every release directly from GitHub Actions UI without manually running `git tag` locally, while `GITHUB_TOKEN` ensures creating the tag in `gh release create` does not double-trigger `on: push: tags:`.
