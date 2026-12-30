@@ -1,6 +1,6 @@
 name: Release
 
-# Publish on SemVer tags (v0.1.0, v1.0.0-rc.1) OR test safely via manual dry_run dispatch.
+# Publish on SemVer tags (v0.1.0, v1.0.0-rc.1) OR tag & release directly from the Actions UI.
 on:
   push:
     tags:
@@ -8,14 +8,23 @@ on:
       - 'v[0-9]+.[0-9]+.[0-9]+-*'
   workflow_dispatch:
     inputs:
+      bump:
+        description: 'SemVer bump from latest tag (choose minor for first v0.1.0 release; custom uses version below)'
+        type: choice
+        default: minor
+        options:
+          - patch
+          - minor
+          - major
+          - custom
+      version:
+        description: 'Custom SemVer version (only used when bump=custom, e.g. v0.1.0-rc.1)'
+        type: string
+        default: ''
       dry_run:
-        description: 'Build & smoke-test all release binaries without creating a GitHub Release'
+        description: 'Build & smoke-test all 4 binaries without creating a tag or GitHub Release'
         type: boolean
         default: true
-      version:
-        description: 'Version string for dry-run builds (must start with v, e.g. v0.1.0-rc.1)'
-        type: string
-        default: 'v0.0.0-dryrun'
 
 permissions:
   contents: read
@@ -32,12 +41,15 @@ jobs:
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Resolve and validate version metadata
         id: meta
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
+          INPUT_BUMP: ${{ inputs.bump }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_VERSION: ${{ inputs.version }}
           GITHUB_SHA_VAL: ${{ github.sha }}
@@ -46,13 +58,53 @@ jobs:
             VER="$REF_NAME"
             DRY="false"
           else
-            VER="$INPUT_VERSION"
             DRY="$INPUT_DRY_RUN"
+            if [ "$INPUT_BUMP" = "custom" ]; then
+              VER="$INPUT_VERSION"
+              if [ -z "$VER" ]; then
+                echo "bump=custom requires a version input (e.g. v0.1.0 or v0.1.0-rc.1)" >&2
+                exit 1
+              fi
+            else
+              LATEST="$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
+              if [ -z "$LATEST" ]; then
+                LATEST="v0.0.0"
+              fi
+              STRIPPED="${LATEST#v}"
+              IFS='.' read -r MAJOR MINOR PATCH <<< "$STRIPPED"
+              case "$INPUT_BUMP" in
+                major) VER="v$((MAJOR + 1)).0.0" ;;
+                minor) VER="v${MAJOR}.$((MINOR + 1)).0" ;;
+                patch) VER="v${MAJOR}.${MINOR}.$((PATCH + 1))" ;;
+                *)
+                  echo "Unsupported bump type: '$INPUT_BUMP'" >&2
+                  exit 1
+                  ;;
+              esac
+              echo "Latest stable tag: $LATEST -> next ($INPUT_BUMP): $VER"
+            fi
           fi
 
           if ! printf '%s' "$VER" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
             echo "Invalid SemVer version: '$VER' (expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-prerelease)" >&2
             exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$DRY" != "true" ]; then
+            if [ "$REF_NAME" != "main" ]; then
+              echo "Refusing to publish release from branch '$REF_NAME'; run from 'main' (or enable dry_run)." >&2
+              exit 1
+            fi
+            case "$VER" in
+              *-dryrun)
+                echo "Refusing to publish dry-run version '$VER' with dry_run=false." >&2
+                exit 1
+                ;;
+            esac
+            if git rev-parse -q --verify "refs/tags/$VER" >/dev/null; then
+              echo "Tag '$VER' already exists; choose a higher bump or a new custom version." >&2
+              exit 1
+            fi
           fi
 
           PRERELEASE="false"
@@ -209,7 +261,7 @@ jobs:
         if: needs.prepare.outputs.is_dry_run == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: vecmesh-${{ needs.prepare.outputs.version }}-dryrun
+          name: vecmesh-${{ needs.prepare.outputs.version }}-bundle
           path: release-assets/
           retention-days: 7
 
